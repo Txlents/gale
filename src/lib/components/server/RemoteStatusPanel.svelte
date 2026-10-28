@@ -155,7 +155,7 @@
 	</div>
 </div>
 
-{#if sync.status?.server?.restartRequired}
+{#if sync.restartRequired}
 	<InfoBox type="warning">
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<span>{m.serverSync_restartRequired()}</span>

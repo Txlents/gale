@@ -35,6 +35,11 @@ export class RemoteSync {
 	previewScope = $state<PreviewScope>('mods');
 	decisions = $state<Record<string, Decision>>({});
 	status = $state<ServerSyncStatus | null>(null);
+	// Keep the completed operation's restart state until a live refresh replaces it.
+	#confirmedRestartRequired = $state<boolean | null>(null);
+	restartRequired = $derived(
+		this.#confirmedRestartRequired ?? this.status?.server?.restartRequired ?? false
+	);
 	preview = $state<ServerSyncPreview | null>(null);
 	result = $state<ServerSyncResult | null>(null);
 	restartPolicy = $state<RestartPolicy>('manual');
@@ -227,16 +232,21 @@ export class RemoteSync {
 	}
 
 	#statusSeq = 0;
+	#restartRevision = 0;
+	#liveStatusSeq: number | null = null;
 
 	/// Silent calls never touch the loading flags: they run in the
 	/// background, keep the last status on failure, and only apply a
 	/// response that is not a step down from what is already known.
 	async loadStatus(refresh: boolean, { silent = false } = {}) {
-		// A silent tick must not fight a manual refresh for the status slot.
-		if (silent && this.loadingStatus) return;
+		// Metadata-only polls must not supersede a live refresh.
+		if (silent && (this.loadingStatus || (!refresh && this.#liveStatusSeq === this.#statusSeq)))
+			return;
 		if (!silent) this.loadingStatus = true;
 		const seq = ++this.#statusSeq;
+		const restartRevision = this.#restartRevision;
 		const syncKey = serverSync.currentSyncKey();
+		if (refresh) this.#liveStatusSeq = seq;
 		try {
 			const next = await api.profile.server.getSyncStatus(
 				refresh,
@@ -245,8 +255,8 @@ export class RemoteSync {
 				silent ? { quiet: true } : undefined
 			);
 
-			// A newer request or a profile switch superseded this one.
-			if (seq !== this.#statusSeq) return;
+			// A newer request or completed restart-state change superseded this one.
+			if (seq !== this.#statusSeq || restartRevision !== this.#restartRevision) return;
 
 			if (silent) {
 				// A degraded response (live pieces lost to a transient
@@ -269,12 +279,14 @@ export class RemoteSync {
 			if (!refresh && next.worker && next.worker.server == null) {
 				next.worker.server = this.status?.worker?.server ?? null;
 			}
+			if (refresh && next.server != null) this.#confirmedRestartRequired = null;
 			this.status = next;
 			this.lastRefreshAt = new Date();
 			serverSync.record(syncKey, next);
 		} catch (e) {
 			if (!silent) throw e;
 		} finally {
+			if (this.#liveStatusSeq === seq) this.#liveStatusSeq = null;
 			// A superseded call must not settle the flags of its successor.
 			if (!silent && seq === this.#statusSeq) {
 				this.loadingStatus = false;
@@ -445,6 +457,8 @@ export class RemoteSync {
 		this.acknowledgingRestart = true;
 		try {
 			await api.profile.server.acknowledgeExternalRestart(this.password, this.workerToken);
+			this.#restartRevision++;
+			this.#confirmedRestartRequired = false;
 			this.preview = null;
 			this.approvedInput = '';
 			await this.loadStatus(true, { silent: true });
@@ -474,6 +488,8 @@ export class RemoteSync {
 			if (this.isWorker()) void this.pollWorkerProgress(runId);
 			const nextResult = await operation;
 			if (!this.completeOperation(runId)) return;
+			this.#restartRevision++;
+			this.#confirmedRestartRequired = nextResult.state.restartRequired;
 			this.result = nextResult;
 			this.decisions = {};
 			this.preview = null;
