@@ -2022,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "gale"
-version = "1.26.1"
+version = "1.26.2"
 dependencies = [
  "ashpd",
  "axum",

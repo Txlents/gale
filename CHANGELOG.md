@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.26.2 (2026-10-28)
+
+### Fixed
+
+- The restart confirmation button remains available after a deployment that needs a restart, even if a server status refresh fails or overlaps another check.
+
 ## 1.26.1 (2026-10-22)
 
 ### Changed
