@@ -4,11 +4,12 @@
 use serde::Deserialize;
 use tauri::AppHandle;
 
+use super::state::DeployedMods;
 use super::{
     secrets::{ServerSecret, ServerSecrets},
     settings::{ProfileServerSettings, RemoteServerSettings, TransportSettings},
 };
-use crate::{profile::export::ModRevision, state::ManagerExt};
+use crate::state::ManagerExt;
 
 /// Settings + optional credentials, saved together from the settings
 /// page. Empty credential fields leave stored credentials untouched;
@@ -122,19 +123,17 @@ pub(crate) fn remember_deployed_mods(
     app: &AppHandle,
     profile_id: i64,
     target: &TransportSettings,
-    revision: Option<&ModRevision>,
+    deployed: Option<DeployedMods>,
 ) -> eyre::Result<()> {
     let mut manager = app.lock_manager();
     let (_, profile) = manager.profile_by_id_mut(profile_id)?;
     let Some(settings) = &mut profile.server_settings else {
         return Ok(());
     };
-    if !same_server(&settings.remote.transport, target)
-        || settings.deployed_mods.as_ref() == revision
-    {
+    if !same_server(&settings.remote.transport, target) || settings.deployed_mods == deployed {
         return Ok(());
     }
-    settings.deployed_mods = revision.cloned();
+    settings.deployed_mods = deployed;
     profile.save(app, true)
 }
 

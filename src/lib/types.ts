@@ -473,6 +473,10 @@ export type ServerSyncResult = {
 	state: ServerDeploymentState;
 };
 
+/// Which published mods are on the server. `incomplete` means a deployment
+/// stopped partway, so the files match no publication.
+export type DeployedMods = { kind: 'incomplete' } | { kind: 'revision'; revision: string };
+
 /// How a restart asked for after a deployment went.
 export type ServerRestartResult = {
 	restart: RestartOutcome;
@@ -480,7 +484,7 @@ export type ServerRestartResult = {
 };
 
 export type ServerStateSummary = {
-	modsRevision: string | null;
+	deployedMods: DeployedMods | null;
 	restartRequired: boolean;
 	lastOperation: OperationRecord | null;
 };

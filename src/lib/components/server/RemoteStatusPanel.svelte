@@ -20,6 +20,7 @@
 			pending: m.serverSync_statusPending(),
 			upToDate: m.serverSync_statusUpToDate(),
 			neverDeployed: m.serverSync_statusNeverDeployed(),
+			incomplete: m.serverSync_statusIncomplete(),
 			deployed: m.serverSync_statusDeployed()
 		}[sync.deployState]
 	);
@@ -28,7 +29,7 @@
 			? 'text-orange-600 dark:text-orange-400'
 			: sync.deployState === 'upToDate'
 				? 'text-green-600 dark:text-green-400'
-				: sync.deployState === 'unavailable'
+				: sync.deployState === 'unavailable' || sync.deployState === 'incomplete'
 					? 'text-red-600 dark:text-red-400'
 					: 'text-primary-700 dark:text-primary-300'
 	);

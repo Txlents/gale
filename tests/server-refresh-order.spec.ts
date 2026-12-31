@@ -40,3 +40,16 @@ test('a late answer cannot replace a newer status', async ({ page }) => {
 	await expect(remote.getByText('Server update available. Preview the changes.')).toBeVisible();
 	await expect(remote.getByText('Server is up to date')).toHaveCount(0);
 });
+
+test('a failed deployment shows what the server is left with', async ({ page }) => {
+	await page.goto('/tests/dialog/?status=pending');
+	const remote = page.getByRole('tabpanel', { name: 'Remote server' });
+	await remote.getByRole('button', { name: 'Preview', exact: true }).click();
+	await page.evaluate(() => {
+		(window as any).fail('deploy_server_sync');
+		(window as any).leaveDeploymentIncomplete();
+	});
+	await remote.getByRole('button', { name: 'Deploy', exact: true }).click();
+	await expect(remote.getByText('The last deployment did not finish.')).toBeVisible();
+	await expect(remote.getByRole('button', { name: 'I confirmed the restart' })).toBeVisible();
+});

@@ -32,6 +32,8 @@ export type RemoteDeployState =
 	| 'pending'
 	| 'upToDate'
 	| 'neverDeployed'
+	/// A deployment stopped partway.
+	| 'incomplete'
 	/// The server couldn't be read.
 	| 'unavailable'
 	/// Mods are on the server but freshness is unknown. For example, the last
@@ -48,7 +50,8 @@ function remoteDeployState(
 	// "up to date" without a publication to compare against.
 	if (status.publicationRevision == null) return 'neverDeployed';
 	if (!status.server) return 'unavailable';
-	if (status.server.modsRevision == null) return 'neverDeployed';
+	if (status.server.deployedMods == null) return 'neverDeployed';
+	if (status.server.deployedMods.kind === 'incomplete') return 'incomplete';
 	// Only a mods operation tied to a publication says anything about freshness.
 	const lastOperation = status.server.lastOperation;
 	if (lastOperation?.modsRevision == null || lastOperation.publicationRevision == null) {
@@ -251,6 +254,7 @@ export class RemoteSync {
 	/// Reads the deployment state from the server. Silent calls never touch
 	/// the loading flags and keep the last status when they fail.
 	async loadStatus({ silent = false } = {}) {
+		if (!this.mounted) return;
 		const seq = ++this.#statusSeq;
 		if (!silent) {
 			this.#visibleStatusSeq = seq;
@@ -504,6 +508,8 @@ export class RemoteSync {
 			this.#serverChanged(nextResult.state.restartRequired);
 		} catch (error) {
 			this.failOperation(runId, 'deploy');
+			// some files may have changed before it failed
+			void this.loadStatus({ silent: true });
 			await message(error instanceof Error ? error.message : String(error), {
 				title: m.serverSync_deployFailedTitle(),
 				kind: 'error'

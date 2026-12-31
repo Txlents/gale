@@ -22,6 +22,8 @@ pub(crate) struct MemoryRemote {
     pub connection_dead: bool,
     /// Return FTP 550 when rename cannot find its source or overwrite.
     pub ftp_rename_semantics: bool,
+    /// Return SFTP status 4 when rename cannot overwrite, like OpenSSH.
+    pub sftp_rename_semantics: bool,
     pub write_events: Option<std::sync::mpsc::Sender<()>>,
     /// Whether `reader_connector` offers helper readers. Off by
     /// default so existing tests keep the serial snapshot path.
@@ -45,6 +47,7 @@ impl MemoryRemote {
             fail_always: BTreeSet::new(),
             connection_dead: false,
             ftp_rename_semantics: false,
+            sftp_rename_semantics: false,
             write_events: None,
             allow_readers: false,
             fail_reader_connect: false,
@@ -187,6 +190,9 @@ impl RemoteOps for MemoryRemote {
                 ))
                 .into(),
             );
+        }
+        if self.sftp_rename_semantics && self.files.contains_key(to.as_str()) {
+            return Err(ssh2::Error::new(ssh2::ErrorCode::SFTP(4), "failure").into());
         }
         let bytes = self
             .files

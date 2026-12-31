@@ -148,7 +148,9 @@ function serverState() {
 		case 'upToDate':
 		case 'pending':
 			return {
-				modsRevision: deployedPublication,
+				deployedMods: deploymentIncomplete
+					? { kind: 'incomplete' }
+					: { kind: 'revision', revision: deployedPublication },
 				restartRequired,
 				lastOperation: {
 					id: 'op-1',
@@ -169,10 +171,11 @@ function serverState() {
 				}
 			};
 		default:
-			return restartRequired ? { restartRequired, modsRevision: null, lastOperation: null } : null;
+			return restartRequired ? { restartRequired, deployedMods: null, lastOperation: null } : null;
 	}
 }
 
+let deploymentIncomplete = false;
 const calls: { cmd: string; args: any }[] = [];
 let held = params.has('launchMode') ? 'plugin:store|entries' : '';
 const heldResolvers = new Set<() => void>();
@@ -229,6 +232,10 @@ Object.assign(window, {
 	},
 	setPublicationRevision: (revision: string) => {
 		publicationRevision = revision;
+	},
+	leaveDeploymentIncomplete: () => {
+		deploymentIncomplete = true;
+		restartRequired = true;
 	},
 	setPlayers: (count: number) => {
 		players = count;

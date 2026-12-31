@@ -11,32 +11,17 @@
 	import type { ServerFormState } from './serverForm.svelte';
 	import { RemoteSync } from './remoteSync.svelte';
 	import { Tabs } from 'bits-ui';
-	import profiles from '$lib/state/profile.svelte';
+	import { untrack } from 'svelte';
 	import { m } from '$lib/paraglide/messages';
 
 	let { form }: { form: ServerFormState } = $props();
 
-	// Each profile gets its own sync state, so a switch can never leak
-	// the previous profile's status, preview, or results.
-	const sync = $derived.by(() => {
-		void profiles.activeId;
-		return new RemoteSync(form);
-	});
+	const sync = $derived(new RemoteSync(form));
 
-	// The active profile owns the settings. Switching profiles discards
-	// any unsaved edits and reloads credentials from scratch.
-	let loadedProfile: number | null | undefined = undefined;
+	// The status panel mounts once loading finishes, and reads the server then.
 	$effect(() => {
-		const id = profiles.activeId;
-		if (id === loadedProfile) return;
-		loadedProfile = id;
-		// The status panel remounts once loading finishes and issues the
-		// live refresh itself; a still-mounted panel is covered here.
-		void form.load().then(() => {
-			if (profiles.activeId !== id) return;
-			if (sync.mounted && !sync.loadingStatus && sync.status === null && form.remoteConfigured)
-				void sync.loadStatus().catch(() => {});
-		});
+		const current = form;
+		untrack(() => void current.load().catch(() => {}));
 	});
 </script>
 

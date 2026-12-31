@@ -16,11 +16,11 @@ use super::{
     settings::{HostSettings, RestartPolicy, TransportSettings},
     settings_store,
     spec::DeploymentSpec,
-    state::OperationRecord,
+    state::{DeployedMods, OperationRecord},
 };
 use crate::{
     profile::{
-        export::{ConfigPath, ModRevision},
+        export::ConfigPath,
         sync::{self, ConfigUpdatePolicy},
     },
     state::ManagerExt,
@@ -57,7 +57,7 @@ pub struct PolicyRequest {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerStateSummary {
-    pub mods_revision: Option<ModRevision>,
+    pub deployed_mods: Option<DeployedMods>,
     pub restart_required: bool,
     pub last_operation: Option<OperationRecord>,
 }
@@ -65,7 +65,7 @@ pub struct ServerStateSummary {
 impl From<Session> for ServerStateSummary {
     fn from(session: Session) -> Self {
         Self {
-            mods_revision: session.state.mods_revision,
+            deployed_mods: session.state.deployed_mods(),
             restart_required: session.state.restart_required,
             last_operation: session.state.last_operation,
         }
@@ -128,7 +128,7 @@ impl RemoteSync {
         let mut session = self.service.read_session().await?;
         let warnings = std::mem::take(&mut session.warnings);
         let summary = ServerStateSummary::from(session);
-        self.remember_deployed_mods(summary.mods_revision.as_ref())?;
+        self.remember_deployed_mods(summary.deployed_mods.clone())?;
         Ok((summary, warnings))
     }
 
@@ -172,7 +172,7 @@ impl RemoteSync {
         }
         .await;
         match &result {
-            Ok(deployed) => self.remember_deployed_mods(deployed.state.mods_revision.as_ref())?,
+            Ok(deployed) => self.remember_deployed_mods(deployed.state.deployed_mods())?,
             Err(_) => progress.failed(),
         }
         result
@@ -250,12 +250,12 @@ impl RemoteSync {
 
     /// Keeps the mods the server is known to have, so the sidebar can tell
     /// whether a deployment is due without connecting to the server.
-    fn remember_deployed_mods(&self, revision: Option<&ModRevision>) -> Result<()> {
+    fn remember_deployed_mods(&self, deployed: Option<DeployedMods>) -> Result<()> {
         settings_store::remember_deployed_mods(
             &self.app,
             self.profile_id,
             &self.service.connector.settings,
-            revision,
+            deployed,
         )
     }
 }

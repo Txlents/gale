@@ -140,6 +140,11 @@ impl RemotePath {
         }
     }
 
+    /// Where the previous file waits while a new one is moved into place.
+    pub fn backup(&self) -> RemotePathBuf {
+        self.with_suffix(".gale-backup")
+    }
+
     pub fn to_owned_buf(&self) -> RemotePathBuf {
         RemotePathBuf {
             value: self.value.to_owned(),

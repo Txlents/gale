@@ -220,6 +220,13 @@ pub(super) fn persist_state(session: &mut Session) -> Result<()> {
         }
     }
 
+    if remote.from_backup {
+        session
+            .ops
+            .delete_file(&target.backup())
+            .context("failed to remove the backup of the remote deployment state")?;
+    }
+
     session.base_seq = session.state.operation_seq;
     Ok(())
 }

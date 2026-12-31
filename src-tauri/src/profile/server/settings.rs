@@ -2,7 +2,7 @@ use eyre::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::paths::RemotePathBuf;
-use crate::profile::export::ModRevision;
+use super::state::DeployedMods;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -100,7 +100,7 @@ pub struct ProfileServerSettings {
     /// The published mods the remote server was last seen running, from the
     /// last deployment or status check.
     #[serde(default)]
-    pub deployed_mods: Option<ModRevision>,
+    pub deployed_mods: Option<DeployedMods>,
 }
 
 /// Settings used when launching a dedicated server on this machine.
