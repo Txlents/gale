@@ -1,4 +1,4 @@
-//! Opt-in local benchmarks of the service used by desktop and Worker requests.
+//! Opt-in local benchmarks of the service behind Preview and Deploy.
 
 use std::time::{Duration, Instant};
 
@@ -8,7 +8,7 @@ use crate::profile::{
     server::{
         progress::SyncPhase,
         remote::fake_ftp::{FakeFtp, Options},
-        service::{Connector, DeployService, PinAdvice},
+        service::{Connector, DeployService},
     },
 };
 
@@ -70,10 +70,6 @@ impl Fixture {
                     ..Default::default()
                 },
                 password: "fixture".to_owned(),
-                pin_advice: PinAdvice {
-                    host_key: "fixture",
-                    certificate: "fixture",
-                },
             },
             spec: spec(),
             profile_id: "benchmark".to_owned(),
@@ -159,7 +155,6 @@ impl Fixture {
                 preview_publication,
                 selection.clone(),
                 RestartPolicy::Manual,
-                meta(),
                 &mut progress,
             )
             .await
@@ -172,7 +167,6 @@ impl Fixture {
             started,
             &phases,
         );
-        assert!(preview.busy.is_none());
         assert_eq!(preview.plan.uploads.len(), expected_uploads);
         assert_eq!(preview.plan.removals.len(), expected_removals);
         assert_eq!(
@@ -188,10 +182,8 @@ impl Fixture {
                 deploy_publication,
                 selection,
                 Some(preview.plan.hash),
-                false,
                 RestartPolicy::Manual,
                 host.as_ref(),
-                meta(),
                 &mut progress,
             )
             .await

@@ -11,11 +11,10 @@ use ssh2::ErrorCode;
 use suppaftp::{FtpError, Status};
 use tracing::warn;
 
-use super::{ensure_ownership, session::Session};
+use super::session::Session;
 use crate::profile::{
     export::{ConfigPath, ContentHash},
     server::{
-        lease::Lease,
         paths::{DeployPath, RemotePath, RemotePathBuf},
         plan::{ConfigAction, DeploymentPlan, DesiredDeployment, FileSource, UploadKind},
         progress::{ProgressReporter, SyncPhase},
@@ -29,15 +28,12 @@ const TRANSFER_ATTEMPTS: usize = 3;
 const RETRY_DELAY: Duration = Duration::from_millis(500);
 
 /// Applies the plan's file operations and updates `session.state` to
-/// describe exactly what succeeded. Lease ownership is verified between
-/// phases: an executor that loses the lease stops before its next mutation
-/// rather than interleaving writes with the new holder.
+/// describe exactly what succeeded.
 pub(super) fn execute(
     session: &mut Session,
     plan: &DeploymentPlan,
     desired: &DesiredDeployment,
     publication: &FetchedPublication,
-    lease: &Lease,
     progress: &mut ProgressReporter,
 ) -> Result<(OperationSummary, Vec<String>, Vec<ConfigPath>)> {
     let mut summary = OperationSummary {
@@ -81,7 +77,6 @@ pub(super) fn execute(
     }
 
     // ---- Uploads: payload first, then published config writes.
-    ensure_ownership(lease, session)?;
     let mut ensured = BTreeSet::from([session.mapper.base.clone()]);
     let (payload_uploads, config_uploads): (Vec<_>, Vec<_>) = plan
         .uploads
@@ -229,7 +224,7 @@ pub(super) fn with_retry<T>(
     }
 }
 
-fn ensure_remote_parents(
+pub(super) fn ensure_remote_parents(
     session: &mut Session,
     path: &DeployPath,
     ensured: &mut BTreeSet<RemotePathBuf>,

@@ -20,7 +20,6 @@
 		stagingPayload: m.serverSync_progressStaging,
 		connecting: m.serverSync_progressConnecting,
 		readingState: m.serverSync_progressReadingState,
-		checkingLease: m.serverSync_progressCheckingLease,
 		refreshingState: m.serverSync_progressRefreshingState,
 		scanningPayload: m.serverSync_progressScanning,
 		verifyingPayload: m.serverSync_progressVerifying,
@@ -31,8 +30,7 @@
 		uploadingPayload: m.serverSync_progressUploading,
 		writingConfigs: m.serverSync_progressWritingConfigs,
 		persistingState: m.serverSync_progressPersisting,
-		applyingRestart: m.serverSync_progressRestarting,
-		releasingLease: m.serverSync_progressReleasingLease
+		applyingRestart: m.serverSync_progressRestarting
 	};
 
 	function unit(phase: ServerSyncPhase): string {

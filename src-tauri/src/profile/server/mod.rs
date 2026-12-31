@@ -8,15 +8,14 @@ pub mod commands;
 pub(crate) mod args;
 pub(crate) mod dedicated;
 pub(crate) mod engine;
-pub(crate) mod executor;
 pub(crate) mod host;
-pub(crate) mod lease;
 pub(crate) mod local;
-pub(crate) mod local_worker;
+pub(crate) mod operation;
 pub(crate) mod paths;
 pub(crate) mod plan;
 pub(crate) mod progress;
 pub(crate) mod remote;
+pub(crate) mod remote_sync;
 pub(crate) mod runtime;
 pub(crate) mod secrets;
 pub(crate) mod service;
@@ -25,7 +24,6 @@ pub(crate) mod settings_store;
 pub(crate) mod spec;
 pub(crate) mod stage;
 pub(crate) mod state;
-pub(crate) mod worker_client;
 
 /// Refuses to change a profile that a running dedicated server loads its
 /// mods from.

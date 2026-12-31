@@ -2,8 +2,23 @@
 
 ## Unreleased
 
+**If you use the Worker on this PC, uninstall it from Gale 1.26.2 before you update:** go to Dedicated server > Remote server > Deployment and select **Uninstall**. Later versions can't remove it, and it could keep deploying on its own.
+
+### Removed
+
+- The Worker, automatic mod deployment, and the **Sync mode** setting. You now start every deployment from Gale.
+- The lock that Gale put on the server during a deployment. Only one copy of Gale should deploy to a server at a time.
+
+### Added
+
+- **Restart now**, for when a deployment is finished but the server hasn't restarted. It needs a hosting provider and doesn't restart the server while someone is playing.
+- If you close Gale while it changes your server, it can finish in the background and then quit. The window comes back if something needs your attention.
+
 ### Changed
 
+- **Restart after this deploy** is now called **Restart after deploy**. Gale still remembers your choice for each profile.
+- The dot on the server icon compares your latest published mods with the last deployment from this PC. It no longer checks the server in the background.
+- The server page reads the server when you open it, refresh it, publish, or deploy, and not once a minute.
 - Export keeps a file excluded even while the file is missing, when you duplicate the profile, and when you import another profile over it.
 - Publishing waits until the profile's mod installations have finished.
 

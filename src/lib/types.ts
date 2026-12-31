@@ -60,6 +60,9 @@ export type ProfileInfo = {
 	sync: SyncProfileInfo | null;
 	customArgs: string;
 	missing: boolean;
+	/// Whether the published mods differ from what the remote server is
+	/// known to have. `null` when either is unknown.
+	serverUpdatePending: boolean | null;
 };
 
 export type SyncProfileInfo = {
@@ -317,9 +320,6 @@ export type DedicatedServerInfo = {
 export type ServerLocation = 'local' | 'remote';
 export type RemoteAuthentication = 'password' | 'privateKey' | 'agent';
 export type RemoteProtocol = 'sftp' | 'ftp' | 'ftps';
-/// Who executes deployments: Gale itself, the Gale-managed worker service
-/// on this machine, or an independently hosted worker.
-export type SyncMode = 'local' | 'hostedWorker' | 'worker';
 export type RestartPolicy = 'manual' | 'immediate' | 'whenEmpty';
 export type HostProvider = 'none' | 'datHost';
 
@@ -335,16 +335,6 @@ export type TransportSettings = {
 	trustedCertificate: string | null;
 };
 
-export type ExecutorSettings = {
-	mode: SyncMode;
-	workerAddress: string;
-};
-
-export type AutomationSettings = {
-	autoDeployMods: boolean;
-	restartPolicy: RestartPolicy;
-};
-
 export type HostSettings = {
 	provider: HostProvider;
 	datHostServerId: string;
@@ -353,9 +343,7 @@ export type HostSettings = {
 
 export type RemoteServerSettings = {
 	transport: TransportSettings;
-	executor: ExecutorSettings;
 	hostControl: HostSettings;
-	automation: AutomationSettings;
 };
 
 export type ProfileServerSettings = {
@@ -380,7 +368,6 @@ export type SavedServerCredentials = {
 	ftpPassword: boolean;
 	sshKeyPassphrase: boolean;
 	datHostPassword: boolean;
-	workerToken: boolean;
 };
 
 export type RemoteConnectionTestResult =
@@ -434,8 +421,6 @@ export type DeploymentPlan = {
 	unmanaged: string[];
 };
 
-export type ExecutorKind = 'local' | 'worker';
-export type OperationKind = 'manual' | 'automatic';
 export type OperationStatus = 'succeeded' | 'partial' | 'failed';
 export type RestartOutcome =
 	| 'notRequired'
@@ -455,9 +440,6 @@ export type OperationSummary = {
 
 export type OperationRecord = {
 	id: string;
-	executor: ExecutorKind;
-	kind: OperationKind;
-	workerId: string | null;
 	publicationRevision: string | null;
 	modsRevision: string | null;
 	status: OperationStatus;
@@ -466,24 +448,6 @@ export type OperationRecord = {
 	error: string | null;
 	startedAt: string;
 	finishedAt: string;
-};
-
-export type LeaseRecord = {
-	owner: string;
-	executor: ExecutorKind;
-	operationId: string;
-	acquiredAt: string;
-	heartbeatAt: string;
-	ttlSecs: number;
-};
-
-/// A preview that found another live executor holding the deployment
-/// lease. `stale` marks a lease whose heartbeat expired, the only case
-/// where a forced takeover is offered. `record` is null when the host
-/// hides the lease record and only a holder marker proves the claim.
-export type LeaseBusy = {
-	record: LeaseRecord | null;
-	stale: boolean;
 };
 
 /// The subset of the remote deployment state the UI displays.
@@ -497,7 +461,6 @@ export type ServerDeploymentState = {
 
 export type ServerSyncPreview = {
 	plan: DeploymentPlan;
-	busy: LeaseBusy | null;
 	warnings: string[];
 };
 
@@ -510,105 +473,22 @@ export type ServerSyncResult = {
 	state: ServerDeploymentState;
 };
 
+/// How a restart asked for after a deployment went.
+export type ServerRestartResult = {
+	restart: RestartOutcome;
+	warning: string | null;
+};
+
 export type ServerStateSummary = {
 	modsRevision: string | null;
 	restartRequired: boolean;
 	lastOperation: OperationRecord | null;
-	lease: LeaseRecord | null;
-};
-
-export type WorkerStatus = {
-	workerId: string;
-	profileId: string;
-	autoDeployMods: boolean;
-	restartPolicy: RestartPolicy;
-	/// The newest publication revision the worker has observed.
-	/// Observation alone is not deployment.
-	observedRevision: string | null;
-	/// A publication revision whose mod payload is still owed, if any.
-	/// Workers never owe config work: the server is authoritative for its
-	/// config files after setup.
-	pendingRevision: string | null;
-	/// When the pending work becomes eligible for its next attempt.
-	nextAttemptAt: string | null;
-	/// The newest publication revision whose mod payload is confirmed
-	/// deployed on the server.
-	lastDeployedRevision: string | null;
-	busy: boolean;
-	lastOperation: OperationRecord | null;
-	/// The last deployment failure from this worker.
-	lastError: string | null;
-	/// The current publication-poll failure.
-	pollError: string | null;
-	/// The worker's sync sign-in was rejected and latches until it is
-	/// signed in again. Older workers omit this field.
-	syncReauthorizationRequired?: boolean;
-	server: ServerStateSummary | null;
 };
 
 export type ServerSyncStatus = {
-	mode: SyncMode;
 	server: ServerStateSummary | null;
 	publicationRevision: string | null;
-	worker: WorkerStatus | null;
 	credentialRequired: boolean;
-	warnings: string[];
-};
-
-// ---------- managed local worker ("host worker on this PC") ----------
-
-export type LocalWorkerServiceState =
-	| 'notInstalled'
-	| 'stopped'
-	| 'startPending'
-	| 'running'
-	| 'stopPending'
-	| 'other';
-
-/// Why the worker process last stopped, from its status file. A `running`
-/// report on a stopped service means the process died unexpectedly.
-export type LocalWorkerRunPhase = 'running' | 'stopped' | 'shutdown';
-
-export type LocalWorkerRunReport = {
-	workerId: string;
-	profileId: string;
-	pid: number;
-	phase: LocalWorkerRunPhase;
-	at: string;
-};
-
-export type LocalWorkerAction = 'start' | 'stop' | 'restart';
-
-/// Who the installed worker belongs to relative to this profile. One
-/// `GaleWorker` service exists per machine and is bound to a single sync
-/// profile at install. `foreign` workers must never be controlled from
-/// here.
-export type LocalWorkerOwnership =
-	/// No worker is installed.
-	| 'none'
-	/// Installed for this profile and fully bound (settings + token).
-	| 'owned'
-	/// Installed for this profile but the desktop binding never completed.
-	/// Provisioning can finish it.
-	| 'incomplete'
-	/// Installed for a different profile; controls must not be offered.
-	| 'foreign';
-
-export type LocalWorkerStatus = {
-	/// False off Windows. Provisioning is unavailable there.
-	supported: boolean;
-	service: LocalWorkerServiceState;
-	address: string | null;
-	/// Whether the installed worker belongs to this profile.
-	ownership: LocalWorkerOwnership;
-	run: LocalWorkerRunReport | null;
-	worker: WorkerStatus | null;
-	/// Why the live worker status is unavailable.
-	workerError: string | null;
-	/// The last run report says the machine shut down. The service
-	/// comes back with the next boot.
-	/// A newer worker binary shipped with the app than the service runs.
-	updateAvailable: boolean;
 	warnings: string[];
 };
 
@@ -617,7 +497,6 @@ export type ServerSyncPhase =
 	| 'stagingPayload'
 	| 'connecting'
 	| 'readingState'
-	| 'checkingLease'
 	| 'refreshingState'
 	| 'scanningPayload'
 	| 'verifyingPayload'
@@ -628,8 +507,7 @@ export type ServerSyncPhase =
 	| 'uploadingPayload'
 	| 'writingConfigs'
 	| 'persistingState'
-	| 'applyingRestart'
-	| 'releasingLease';
+	| 'applyingRestart';
 
 export type ServerSyncOperationProgress = {
 	runId: string;

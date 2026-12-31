@@ -29,7 +29,7 @@ mod sftp;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bound on any single blocking read or write. A peer that stays silent
 /// this long is treated as stalled: the operation fails instead of holding
-/// the deployment (and the worker's operation lock) forever.
+/// the deployment forever.
 const IO_TIMEOUT: Duration = Duration::from_millis(15_000);
 
 #[derive(Debug, Clone, Serialize)]
@@ -65,7 +65,7 @@ pub enum ConnectionAttempt {
 /// engine. Every method takes `&mut self` because real transports are
 /// single-stream stateful protocols.
 ///
-/// `Send` is required so sessions and heartbeat connections can move
+/// `Send` is required so sessions can move
 /// across `spawn_blocking`/thread boundaries.
 pub trait RemoteOps: Send {
     /// Whether `path` exists and is a directory.
@@ -124,10 +124,6 @@ pub trait RemoteOps: Send {
     /// Creates the directory `path` unless it already exists. Missing
     /// parents are not created.
     fn ensure_dir(&mut self, path: &RemotePath) -> Result<()>;
-    /// Atomically creates `path` as a directory: `true` when created,
-    /// `false` when it already existed. The deployment lease uses it
-    /// because `MKD`/mkdir is atomic on both FTP and SFTP servers.
-    fn claim_dir(&mut self, path: &RemotePath) -> Result<bool>;
     /// Re-establishes the underlying transport after an error.
     fn reconnect(&mut self) -> Result<()>;
 }

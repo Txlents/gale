@@ -7,7 +7,6 @@
 	import RemoteStatusPanel from './RemoteStatusPanel.svelte';
 	import RemoteDeployPanel from './RemoteDeployPanel.svelte';
 	import RemoteConnectionSettings from './RemoteConnectionSettings.svelte';
-	import RemoteDeploymentSettings from './RemoteDeploymentSettings.svelte';
 	import HostProviderSettings from './HostProviderSettings.svelte';
 	import type { ServerFormState } from './serverForm.svelte';
 	import { RemoteSync } from './remoteSync.svelte';
@@ -36,7 +35,7 @@
 		void form.load().then(() => {
 			if (profiles.activeId !== id) return;
 			if (sync.mounted && !sync.loadingStatus && sync.status === null && form.remoteConfigured)
-				void sync.loadStatus(true).catch(() => {});
+				void sync.loadStatus().catch(() => {});
 		});
 	});
 </script>
@@ -83,12 +82,6 @@
 
 					<SmallHeading>{m.serverPage_sectionConnection()}</SmallHeading>
 					<RemoteConnectionSettings {form} />
-
-					<SmallHeading>{m.serverPage_sectionDeployment()}</SmallHeading>
-					<RemoteDeploymentSettings
-						{form}
-						onProvisioned={() => sync.loadStatus(false).catch(() => {})}
-					/>
 
 					<SmallHeading>{m.serverPage_sectionHostProvider()}</SmallHeading>
 					<HostProviderSettings {form} />

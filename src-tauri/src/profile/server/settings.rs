@@ -2,6 +2,7 @@ use eyre::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::paths::RemotePathBuf;
+use crate::profile::export::ModRevision;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -29,28 +30,6 @@ pub enum RemoteProtocol {
     Ftps,
 }
 
-/// How remote synchronization is executed.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum SyncMode {
-    /// Gale on this device connects to the server and deploys directly.
-    #[default]
-    Local,
-    /// The Gale-managed gale-worker service on this machine (installed
-    /// under ProgramData) performs the deployment. Provisioning selects
-    /// it; uninstall returns to `Local`.
-    HostedWorker,
-    /// An independently hosted gale-worker performs the deployment.
-    Worker,
-}
-
-impl SyncMode {
-    /// Whether a worker, rather than this process, executes deployments.
-    pub fn uses_worker(self) -> bool {
-        matches!(self, Self::HostedWorker | Self::Worker)
-    }
-}
-
 /// What may happen to the game server process after files are deployed.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -65,9 +44,7 @@ pub enum RestartPolicy {
     WhenEmpty,
 }
 
-/// Client-local defaults for manual deployments from the Sync dialog.
-/// The worker's unattended restart policy remains
-/// `remote.automation.restart_policy`.
+/// Choices made next to the Deploy button, remembered per profile.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SyncDialogPreferences {
@@ -83,27 +60,6 @@ pub enum HostProvider {
     None,
     /// DatHost game-server API (https://dathost.net/api/0.1).
     DatHost,
-}
-
-/// Who executes deployments.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default, rename_all = "camelCase")]
-pub struct ExecutorSettings {
-    pub mode: SyncMode,
-    /// Base URL of the worker's HTTP API, e.g. `http://192.168.1.10:8472`.
-    /// Kept while `mode` is `Local` so switching back restores it.
-    pub worker_address: String,
-}
-
-/// What a worker does without being asked.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default, rename_all = "camelCase")]
-pub struct AutomationSettings {
-    /// Whether owed mod payloads may deploy without a manual request.
-    pub auto_deploy_mods: bool,
-    /// What may happen to the server process after a deployment that
-    /// does not choose a policy itself.
-    pub restart_policy: RestartPolicy,
 }
 
 /// Hosting-provider configuration used for restart/presence operations.
@@ -140,6 +96,11 @@ pub struct ProfileServerSettings {
     /// Saved only in this client's profile database; never in publications.
     #[serde(default)]
     pub sync_dialog: SyncDialogPreferences,
+
+    /// The published mods the remote server was last seen running, from the
+    /// last deployment or status check.
+    #[serde(default)]
+    pub deployed_mods: Option<ModRevision>,
 }
 
 /// Settings used when launching a dedicated server on this machine.
@@ -193,54 +154,26 @@ pub struct TransportSettings {
 #[serde(from = "RemoteSettingsRepr", rename_all = "camelCase")]
 pub struct RemoteServerSettings {
     pub transport: TransportSettings,
-    pub executor: ExecutorSettings,
     /// Hosting provider used for restarts and player-presence checks.
     pub host_control: HostSettings,
-    pub automation: AutomationSettings,
 }
 
 /// Every shape `RemoteServerSettings` has been stored in. Settings saved
-/// before the fields were grouped are flat, and describe the hosted
-/// worker as `syncMode: "worker"` plus `worker.hosted`.
+/// before the fields were grouped are flat.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct RemoteSettingsRepr {
     transport: Option<TransportSettings>,
-    executor: Option<ExecutorSettings>,
     host_control: HostSettings,
-    automation: Option<AutomationSettings>,
     #[serde(flatten)]
     flat_transport: TransportSettings,
-    sync_mode: SyncMode,
-    worker: FlatWorkerSettings,
-    restart_policy: RestartPolicy,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct FlatWorkerSettings {
-    address: String,
-    hosted: bool,
-    auto_deploy_mods: bool,
 }
 
 impl From<RemoteSettingsRepr> for RemoteServerSettings {
     fn from(repr: RemoteSettingsRepr) -> Self {
-        let mode = match repr.sync_mode {
-            SyncMode::Worker if repr.worker.hosted => SyncMode::HostedWorker,
-            mode => mode,
-        };
         Self {
             transport: repr.transport.unwrap_or(repr.flat_transport),
-            executor: repr.executor.unwrap_or(ExecutorSettings {
-                mode,
-                worker_address: repr.worker.address,
-            }),
             host_control: repr.host_control,
-            automation: repr.automation.unwrap_or(AutomationSettings {
-                auto_deploy_mods: repr.worker.auto_deploy_mods,
-                restart_policy: repr.restart_policy,
-            }),
         }
     }
 }
@@ -326,22 +259,6 @@ impl TransportSettings {
     }
 }
 
-impl ExecutorSettings {
-    /// A worker mode needs the address of the worker to reach.
-    pub fn validate(&self) -> Result<()> {
-        if self.mode.uses_worker() {
-            let address = self.worker_address.trim();
-            ensure!(!address.is_empty(), "worker address cannot be empty");
-            ensure!(
-                address.starts_with("http://") || address.starts_with("https://"),
-                "worker address must be an http:// or https:// URL"
-            );
-        }
-
-        Ok(())
-    }
-}
-
 impl HostSettings {
     /// Validates the hosting-provider settings that restarts and presence
     /// checks use.
@@ -362,13 +279,11 @@ impl HostSettings {
 }
 
 impl RemoteServerSettings {
-    /// Full validation for operations that act on the whole
-    /// configuration: saving settings, deploying, or testing the worker.
-    /// Connection-only operations validate [`Self::transport`] alone, so
-    /// file transfer can be tested before a worker is provisioned.
+    /// Validates the whole configuration. Connection tests validate
+    /// [`Self::transport`] alone, so file transfer can be tested before the
+    /// host provider is set up.
     pub fn validate(&self) -> Result<()> {
         self.transport.validate()?;
-        self.executor.validate()?;
         self.host_control.validate()
     }
 }
@@ -376,93 +291,12 @@ impl RemoteServerSettings {
 #[cfg(test)]
 mod tests {
     use super::{
-        AutomationSettings, ExecutorSettings, LocalServerSettings, ProfileServerSettings,
-        RemoteAuthentication, RemoteProtocol, RemoteServerSettings, RestartPolicy, ServerLocation,
-        SyncMode, TransportSettings,
+        LocalServerSettings, ProfileServerSettings, RemoteAuthentication, RemoteProtocol,
+        RemoteServerSettings, ServerLocation, TransportSettings,
     };
 
-    /// The fresh-profile provisioning sequence relies on this contract:
-    /// the dialog saves transport settings in `local` mode before the
-    /// worker exists (no address yet), and provisioning itself flips the
-    /// profile to hosted worker mode. Worker mode with no address must
-    /// keep failing. That's how a misconfigured external worker is
-    /// caught, while local mode tolerates the empty address.
     #[test]
-    fn worker_mode_requires_an_address_but_local_does_not() {
-        let transport = RemoteServerSettings {
-            transport: TransportSettings {
-                host: "h".into(),
-                port: 22,
-                username: "u".into(),
-                server_directory: "/srv/valheim".into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-
-        let unprovisioned = RemoteServerSettings {
-            executor: ExecutorSettings {
-                mode: SyncMode::HostedWorker,
-                worker_address: String::new(),
-            },
-            ..transport.clone()
-        };
-        assert!(unprovisioned.validate().is_err());
-
-        let mut saved_first = transport.clone();
-        assert!(saved_first.validate().is_ok());
-        saved_first.automation.auto_deploy_mods = true;
-        assert!(saved_first.validate().is_ok());
-
-        // An already-configured external worker is untouched.
-        let external = RemoteServerSettings {
-            executor: ExecutorSettings {
-                mode: SyncMode::Worker,
-                worker_address: "http://127.0.0.1:8472".into(),
-            },
-            ..transport
-        };
-        assert!(external.validate().is_ok());
-    }
-
-    /// Connection testing uses the narrower check: the file transfer
-    /// must be testable while the dialog's sync mode names a worker
-    /// that has no address yet. Deployment-level `validate` stays
-    /// strict for the same settings.
-    #[test]
-    fn connection_validation_ignores_worker_configuration() {
-        let unprovisioned_hosted = RemoteServerSettings {
-            transport: TransportSettings {
-                host: "ftp.example.com".into(),
-                port: 21,
-                username: "u".into(),
-                server_directory: "/".into(),
-                ..Default::default()
-            },
-            executor: ExecutorSettings {
-                mode: SyncMode::HostedWorker,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        assert!(unprovisioned_hosted.transport.validate().is_ok());
-        assert!(unprovisioned_hosted.validate().is_err());
-
-        let unconfigured_external = RemoteServerSettings {
-            executor: ExecutorSettings {
-                mode: SyncMode::Worker,
-                ..Default::default()
-            },
-            ..unprovisioned_hosted.clone()
-        };
-        assert!(unconfigured_external.transport.validate().is_ok());
-        assert!(unconfigured_external.validate().is_err());
-    }
-
-    /// Worker independence cannot weaken the checks the transport
-    /// itself needs; bad credentials or connection settings still fail.
-    #[test]
-    fn connection_validation_still_checks_the_transport() {
+    fn broken_transport_settings_are_rejected() {
         let base = TransportSettings {
             host: "ftp.example.com".into(),
             port: 21,
@@ -470,14 +304,7 @@ mod tests {
             server_directory: "/".into(),
             ..Default::default()
         };
-        let with = |transport| RemoteServerSettings {
-            transport,
-            executor: ExecutorSettings {
-                mode: SyncMode::Worker,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        assert!(base.validate().is_ok());
 
         for broken in [
             TransportSettings {
@@ -503,8 +330,6 @@ mod tests {
                 ..base.clone()
             },
         ] {
-            let broken = with(broken);
-            assert!(broken.transport.validate().is_err());
             assert!(broken.validate().is_err());
         }
     }
@@ -567,60 +392,42 @@ mod tests {
         assert_eq!(settings.remote.transport.protocol, RemoteProtocol::Sftp);
     }
 
-    /// Settings saved before the fields were grouped stay readable, and
-    /// the hosted worker they described as `syncMode: "worker"` plus
-    /// `worker.hosted` keeps pointing at the managed service rather than
-    /// turning into an external worker.
+    /// Settings saved for the Worker, in either shape it was stored in, keep
+    /// the connection and the host provider and drop the rest.
     #[test]
-    fn settings_saved_in_the_flat_shape_keep_their_executor_and_automation() {
-        let flat = |hosted| {
-            serde_json::json!({
-                "protocol": "ftp",
-                "host": "example.com",
-                "port": 21,
-                "username": "u",
-                "serverDirectory": "/srv",
-                "syncMode": "worker",
-                "worker": {
-                    "address": "http://127.0.0.1:8472",
-                    "hosted": hosted,
-                    "autoDeployMods": true
-                },
-                "hostControl": { "provider": "datHost", "datHostServerId": "s" },
-                "restartPolicy": "whenEmpty"
-            })
-        };
+    fn settings_saved_for_the_worker_stay_readable() {
+        let connection = serde_json::json!({
+            "protocol": "ftp",
+            "host": "example.com",
+            "port": 21,
+            "username": "u",
+            "serverDirectory": "/srv",
+        });
+        let host_control = serde_json::json!({ "provider": "datHost", "datHostServerId": "s" });
 
-        for (hosted, mode) in [(true, SyncMode::HostedWorker), (false, SyncMode::Worker)] {
-            let settings: RemoteServerSettings = serde_json::from_value(flat(hosted)).unwrap();
+        let mut flat = connection.clone();
+        flat["syncMode"] = "worker".into();
+        flat["worker"] = serde_json::json!({
+            "address": "http://127.0.0.1:8472",
+            "hosted": true,
+            "autoDeployMods": true
+        });
+        flat["restartPolicy"] = "whenEmpty".into();
+        flat["hostControl"] = host_control.clone();
 
+        let grouped = serde_json::json!({
+            "transport": connection,
+            "executor": { "mode": "hostedWorker", "workerAddress": "http://127.0.0.1:8472" },
+            "automation": { "autoDeployMods": true, "restartPolicy": "whenEmpty" },
+            "hostControl": host_control,
+        });
+
+        for stored in [flat, grouped] {
+            let settings: RemoteServerSettings = serde_json::from_value(stored).unwrap();
             assert_eq!(settings.transport.protocol, RemoteProtocol::Ftp);
             assert_eq!(settings.transport.host, "example.com");
             assert_eq!(settings.transport.server_directory, "/srv");
-            assert_eq!(
-                settings.executor,
-                ExecutorSettings {
-                    mode,
-                    worker_address: "http://127.0.0.1:8472".into(),
-                }
-            );
-            assert_eq!(
-                settings.automation,
-                AutomationSettings {
-                    auto_deploy_mods: true,
-                    restart_policy: RestartPolicy::WhenEmpty,
-                }
-            );
             assert_eq!(settings.host_control.dat_host_server_id, "s");
-
-            // Saved again, the settings take the grouped shape and read
-            // back unchanged.
-            let saved = serde_json::to_value(&settings).unwrap();
-            assert!(saved.get("syncMode").is_none() && saved.get("worker").is_none());
-            let reread: RemoteServerSettings = serde_json::from_value(saved).unwrap();
-            assert_eq!(reread.transport, settings.transport);
-            assert_eq!(reread.executor, settings.executor);
-            assert_eq!(reread.automation, settings.automation);
         }
     }
 
@@ -634,7 +441,7 @@ mod tests {
                 ..Default::default()
             },
             remote: RemoteServerSettings::default(),
-            sync_dialog: super::SyncDialogPreferences::default(),
+            ..Default::default()
         };
 
         let value = serde_json::to_value(&settings).unwrap();

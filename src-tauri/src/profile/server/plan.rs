@@ -1,4 +1,4 @@
-//! The deployment planner shared by Local and Worker execution. Given one
+//! The deployment planner. Given one
 //! canonical publication, a remote snapshot, and the user's selection, it
 //! produces the exact same plan no matter which executor computed it.
 //! Producing the same plan is what keeps the two modes interchangeable.
@@ -86,7 +86,7 @@ impl DeploySelection {
     }
 }
 
-/// The selection's wire shape, which the page and the worker API send.
+/// The selection's wire shape, which the page sends.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SelectionRequest {
@@ -325,8 +325,7 @@ pub struct DeploymentPlan {
 }
 
 /// Computes the deployment plan. This is the only place sync semantics are
-/// decided. Local and Worker modes call the same function, so identical
-/// inputs always produce identical plans.
+/// decided, and identical inputs always produce identical plans.
 pub fn build_plan(
     publication: &FetchedPublication,
     desired: &DesiredDeployment,
@@ -804,8 +803,7 @@ mod tests {
         );
     }
 
-    /// Every decision survives the wire shape the page and the worker API
-    /// carry, so a worker sees exactly the selection the desktop sent.
+    /// Every decision survives the wire shape the page sends.
     #[test]
     fn every_config_decision_round_trips_through_the_wire_shape() {
         let mut sel = selection(true, true);

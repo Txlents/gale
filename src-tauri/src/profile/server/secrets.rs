@@ -12,7 +12,6 @@ pub enum ServerSecret {
     FtpPassword,
     SshKeyPassphrase,
     DatHostPassword,
-    WorkerToken,
 }
 
 // `ServerSecrets` indexes its entries by discriminant, so `ALL` must list
@@ -34,13 +33,12 @@ pub struct ServerSecrets {
 }
 
 impl ServerSecret {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 5] = [
         Self::GamePassword,
         Self::SftpPassword,
         Self::FtpPassword,
         Self::SshKeyPassphrase,
         Self::DatHostPassword,
-        Self::WorkerToken,
     ];
 
     /// The credential a remote connection requires, if any. SSH agent
@@ -65,7 +63,6 @@ impl ServerSecret {
             Self::FtpPassword => "ftp-password",
             Self::SshKeyPassphrase => "ssh-key-passphrase",
             Self::DatHostPassword => "dathost-password",
-            Self::WorkerToken => "worker-token",
         }
     }
 
@@ -166,7 +163,7 @@ mod tests {
         let secrets = in_memory_secrets();
         let password = Some(ServerSecret::GamePassword);
         secrets
-            .set(ServerSecret::WorkerToken, "unrelated-token")
+            .set(ServerSecret::DatHostPassword, "unrelated-password")
             .unwrap();
 
         persist_credential(&secrets, password, "first-password", true).unwrap();
@@ -193,8 +190,11 @@ mod tests {
             "session-only"
         );
         assert_eq!(
-            secrets.get(ServerSecret::WorkerToken).unwrap().as_deref(),
-            Some("unrelated-token")
+            secrets
+                .get(ServerSecret::DatHostPassword)
+                .unwrap()
+                .as_deref(),
+            Some("unrelated-password")
         );
     }
 

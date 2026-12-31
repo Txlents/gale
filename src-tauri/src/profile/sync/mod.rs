@@ -107,6 +107,12 @@ pub struct SyncProfileData {
 }
 
 impl SyncProfileData {
+    /// The mods of the newest publication this profile has seen.
+    pub(crate) fn latest_mods(&self) -> Option<&ModRevision> {
+        let published = self.published.as_ref().map(|state| &state.mods_revision);
+        published.or_else(|| Some(&self.applied.as_ref()?.latest.as_ref()?.mods_revision))
+    }
+
     /// Records the newest known remote revision. An older response, such as a
     /// cached one, changes nothing.
     fn observe_metadata(&mut self, metadata: &SyncProfileMetadata) -> Result<()> {
@@ -1025,7 +1031,7 @@ pub(super) async fn download_profile_bytes(id: &str, app: &AppHandle) -> Result<
 }
 
 /// Reads a profile archive download, refusing a body past
-/// [`MAX_DOWNLOAD_BYTES`]. The standalone worker reads archives here too.
+/// [`MAX_DOWNLOAD_BYTES`].
 pub(crate) async fn read_archive(mut response: reqwest::Response) -> Result<Vec<u8>> {
     if let Some(len) = response.content_length() {
         ensure!(
@@ -1068,7 +1074,7 @@ pub(crate) async fn get_profile_meta(
 }
 
 /// Reads a profile metadata response: `None` when the profile does not
-/// exist. The standalone worker reads metadata here too.
+/// exist.
 pub(crate) async fn read_profile_meta(
     response: reqwest::Response,
 ) -> Result<Option<SyncProfileMetadata>> {
@@ -1103,8 +1109,6 @@ pub struct FetchedPublication {
 }
 
 /// Builds a publication from already-fetched metadata and archive bytes.
-/// Shared by the desktop and the standalone worker so both validate and
-/// normalize archives identically.
 pub fn publication_from_archive(
     metadata: &SyncProfileMetadata,
     bytes: &[u8],

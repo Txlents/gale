@@ -1,16 +1,16 @@
 //! An open remote session and the authoritative deployment state it
 //! reads and persists.
 
+use std::collections::BTreeSet;
+
 use eyre::{Context, Result, bail, ensure};
 use tracing::{info, warn};
 
 use super::{
-    OperationMeta,
-    execute::{replace_remote, with_retry},
+    execute::{ensure_remote_parents, replace_remote, with_retry},
     layout::{RemoteMapper, detect_host_managed, detect_layout},
 };
 use crate::profile::server::{
-    lease::{self, Lease, LeaseRecord},
     paths::RemotePathBuf,
     plan::RemoteLayout,
     remote::RemoteOps,
@@ -30,13 +30,11 @@ pub struct Session {
     /// is refused when the remote sequence has moved past it, because a
     /// stale writer must never overwrite newer deployment state.
     pub(super) base_seq: u64,
-    /// A live lease held by another executor, if one was observed.
-    pub lease: Option<LeaseRecord>,
     pub warnings: Vec<String>,
 }
 
-/// Opens a session and reads the deployment state and any live lease, for
-/// callers that report the server's status.
+/// Opens a session and reads the deployment state, for callers that report
+/// the server's status.
 pub fn open_session(
     ops: Box<dyn RemoteOps>,
     spec: &DeploymentSpec,
@@ -44,11 +42,6 @@ pub fn open_session(
 ) -> Result<Session> {
     let mut session = connect_session(ops, spec, base)?;
     refresh_state(&mut session)?;
-    let lease_file = spec.lease_dir.join(state::LEASE_FILE_NAME)?;
-    session.lease = lease::read_lease(
-        session.ops.as_mut(),
-        &session.mapper.remote_path(&lease_file),
-    )?;
 
     info!(
         layout = ?session.layout,
@@ -59,9 +52,8 @@ pub fn open_session(
     Ok(session)
 }
 
-/// Opens a session without reading deployment state or the lease. For
-/// operations that check the lease and call [`refresh_state`] themselves
-/// before using either, so neither is read twice.
+/// Opens a session without reading the deployment state, for operations that
+/// call [`refresh_state`] themselves.
 pub fn connect_session(
     mut ops: Box<dyn RemoteOps>,
     spec: &DeploymentSpec,
@@ -85,37 +77,14 @@ pub fn connect_session(
         host_managed: layout == RemoteLayout::MirrorRoot,
         state: ServerDeploymentState::default(),
         base_seq: 0,
-        lease: None,
         warnings: Vec::new(),
     })
 }
 
-impl Session {
-    /// Reads, without claiming, a lease that would make a deployment wait.
-    pub(super) fn probe_lease(&mut self, meta: &OperationMeta) -> Result<Option<lease::LeaseBusy>> {
-        lease::probe(
-            self.ops.as_mut(),
-            &self.mapper.remote_path(&self.mapper.spec.lease_dir),
-            &meta.owner,
-        )
-    }
-
-    pub(super) fn acquire_lease(&mut self, meta: &OperationMeta, force: bool) -> Result<Lease> {
-        lease::acquire(
-            self.ops.as_mut(),
-            &self.mapper.remote_path(&self.mapper.spec.lease_dir),
-            &meta.owner,
-            meta.executor,
-            &meta.id,
-            force,
-        )
-    }
-}
-
 /// Reads the authoritative deployment state from the remote and the
-/// loader ownership that depends on it. Operations call this under the
-/// deployment lease so planning, policy updates, and the persistence
-/// sequence guard all work on fresh state.
+/// loader ownership that depends on it. Operations call this first, so
+/// planning, policy updates, and the persistence sequence guard all work on
+/// fresh state.
 pub(super) fn refresh_state(session: &mut Session) -> Result<()> {
     let LoadedState {
         state, warnings, ..
@@ -164,10 +133,9 @@ fn read_authoritative_state(ops: &mut dyn RemoteOps, mapper: &RemoteMapper) -> R
 /// Writes the deployment state through a temporary file + rename.
 ///
 /// Before writing, this re-reads the remote state's `operation_seq`: it
-/// must still equal the sequence this session loaded under the lease. A
-/// newer or diverged remote sequence means another writer slipped past
-/// the lease. This session's stale view must never overwrite it, so the
-/// write fails closed instead.
+/// must still equal the sequence this session loaded. A diverged sequence
+/// means something else deployed in the meantime. This session's stale view
+/// must never overwrite it, so the write fails closed instead.
 ///
 /// The temporary file is verified byte-for-byte on a fresh connection
 /// before it may replace the target, and the target is verified again
@@ -189,13 +157,9 @@ pub(super) fn persist_state(session: &mut Session) -> Result<()> {
         return Ok(());
     }
 
-    if let Some(parent) = session.mapper.spec.state_path.parent() {
-        let remote = session.mapper.remote_path(&parent);
-        session
-            .ops
-            .ensure_dir(&remote)
-            .context("failed to create remote state directory")?;
-    }
+    let state_path = session.mapper.spec.state_path.clone();
+    ensure_remote_parents(session, &state_path, &mut BTreeSet::new())
+        .context("failed to create remote state directory")?;
 
     let temporary = target.with_suffix(".tmp");
     with_retry(session, |session| {

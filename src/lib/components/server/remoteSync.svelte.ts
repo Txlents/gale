@@ -2,6 +2,8 @@ import * as api from '$lib/api';
 import type {
 	DeploySelection,
 	PlanConfigEntry,
+	ProfileInfo,
+	RestartOutcome,
 	RestartPolicy,
 	ServerSyncPreview,
 	ServerSyncOperationProgress as OperationProgress,
@@ -11,8 +13,9 @@ import type {
 } from '$lib/types';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { confirm, message } from '@tauri-apps/plugin-dialog';
-import serverSync from '$lib/state/serverSync.svelte';
+import profiles from '$lib/state/profile.svelte';
 import { m } from '$lib/paraglide/messages';
+import { pushInfoToast } from '$lib/toast';
 import type { ServerFormState } from './serverForm.svelte';
 
 /// What the user decided for one config path.
@@ -20,6 +23,49 @@ type Decision = 'apply' | 'restore' | 'decline';
 
 /// Which payload a preview or deploy targets.
 type PreviewScope = 'mods' | 'configs';
+
+/// What the server is running, compared to the latest publication.
+export type RemoteDeployState =
+	/// The first check of the server is still running.
+	| 'checking'
+	/// A publication newer than the deployed one exists.
+	| 'pending'
+	| 'upToDate'
+	| 'neverDeployed'
+	/// The server couldn't be read.
+	| 'unavailable'
+	/// Mods are on the server but freshness is unknown. For example, the last
+	/// operation was a config push or predates publication tracking.
+	| 'deployed';
+
+function remoteDeployState(
+	status: ServerSyncStatus | null,
+	checked: boolean,
+	profile: ProfileInfo | null
+): RemoteDeployState {
+	if (!status) return checked ? 'unavailable' : 'checking';
+	// Nothing published means nothing is deployable. Never claim
+	// "up to date" without a publication to compare against.
+	if (status.publicationRevision == null) return 'neverDeployed';
+	if (!status.server) return 'unavailable';
+	if (status.server.modsRevision == null) return 'neverDeployed';
+	// Only a mods operation tied to a publication says anything about freshness.
+	const lastOperation = status.server.lastOperation;
+	if (lastOperation?.modsRevision == null || lastOperation.publicationRevision == null) {
+		return 'deployed';
+	}
+	if (Date.parse(lastOperation.publicationRevision) < Date.parse(status.publicationRevision)) {
+		// Publishing only config files doesn't change the mods, which the
+		// profile knows as long as it has seen the latest publication.
+		const seen = profile?.sync && Date.parse(profile.sync.updatedAt);
+		const sameMods =
+			profile?.serverUpdatePending === false &&
+			seen != null &&
+			seen >= Date.parse(status.publicationRevision);
+		if (!sameMods) return 'pending';
+	}
+	return lastOperation.status === 'succeeded' ? 'upToDate' : 'deployed';
+}
 
 /// The status/preview/deploy state for the remote tab of one profile; a
 /// profile switch replaces the instance. Credentials come from the
@@ -35,7 +81,7 @@ export class RemoteSync {
 	previewScope = $state<PreviewScope>('mods');
 	decisions = $state<Record<string, Decision>>({});
 	status = $state<ServerSyncStatus | null>(null);
-	// Keep the completed operation's restart state until a live refresh replaces it.
+	// Keep the completed operation's restart state until a refresh replaces it.
 	#confirmedRestartRequired = $state<boolean | null>(null);
 	restartRequired = $derived(
 		this.#confirmedRestartRequired ?? this.status?.server?.restartRequired ?? false
@@ -61,19 +107,18 @@ export class RemoteSync {
 	failedOperation = $state<'preview' | 'deploy' | null>(null);
 	elapsedSeconds = $state(0);
 	lastRefreshAt = $state<Date | null>(null);
-	/// Set once the first live refresh attempt settles, success or
-	/// failure. "Checking" only applies while that call is in flight.
-	liveChecked = $state(false);
+	/// Set once the first check of the server settles, success or failure.
+	checked = $state(false);
+	deployState = $derived(remoteDeployState(this.status, this.checked, profiles.active));
 	#startedAt = 0;
 	#elapsedTimer: ReturnType<typeof setInterval> | null = null;
-	#workerTimer: ReturnType<typeof setInterval> | null = null;
-	#workerPollingRunId: string | null = null;
 	/// Policy picks still being confirmed by the backend. While a save is in
 	/// flight the override is what the dropdown shows; once it lands the value
 	/// is folded into the preview entry, and on failure the override is dropped
 	/// so the control falls back to the last confirmed policy.
 	policyOverrides = $state<Record<string, SyncConfigUpdatePolicy>>({});
 	acknowledgingRestart = $state(false);
+	restarting = $state(false);
 	reviewOnly = $state(false);
 	loadingPreferences = $state(false);
 	savingPreferences = $state(false);
@@ -86,7 +131,8 @@ export class RemoteSync {
 			this.deploying ||
 			this.savingPolicy ||
 			this.savingPreferences ||
-			this.acknowledgingRestart
+			this.acknowledgingRestart ||
+			this.restarting
 	);
 	remainingDecisions = $derived(
 		this.preview?.plan.configEntries.filter(
@@ -114,19 +160,11 @@ export class RemoteSync {
 		return this.#form.credentials.remotePassword.value;
 	}
 
-	get workerToken() {
-		return this.#form.credentials.workerToken.value;
-	}
-
-	get #overrides() {
-		return { password: this.password, workerToken: this.workerToken };
-	}
-
 	/// Called when the remote tab becomes visible. Returns the teardown.
 	mount() {
 		this.mounted = true;
 		void this.loadPreferences();
-		void this.loadStatus(true).catch(() => {});
+		void this.loadStatus().catch(() => {});
 		void listen<OperationProgress>('server_sync_operation_progress', (event) =>
 			this.acceptProgress(event.payload)
 		).then((unlisten) => (this.#unlisten = unlisten));
@@ -135,7 +173,7 @@ export class RemoteSync {
 			this.mounted = false;
 			this.#unlisten?.();
 			this.#unlisten = null;
-			this.stopProgressTimers();
+			this.stopElapsedTimer();
 			this.activeRun = null;
 			this.failedOperation = null;
 			this.decisions = {};
@@ -145,15 +183,13 @@ export class RemoteSync {
 			this.result = null;
 			this.progress = null;
 			this.approvedInput = '';
-			this.liveChecked = false;
+			this.checked = false;
 		};
 	}
 
-	stopProgressTimers() {
+	stopElapsedTimer() {
 		if (this.#elapsedTimer) clearInterval(this.#elapsedTimer);
-		if (this.#workerTimer) clearInterval(this.#workerTimer);
 		this.#elapsedTimer = null;
-		this.#workerTimer = null;
 	}
 
 	acceptProgress(update: OperationProgress) {
@@ -174,21 +210,8 @@ export class RemoteSync {
 		this.progress = update;
 	}
 
-	async pollWorkerProgress(runId: string) {
-		if (this.#workerPollingRunId === runId || this.activeRun?.id !== runId) return;
-		this.#workerPollingRunId = runId;
-		try {
-			const update = await api.profile.server.getSyncProgress(this.workerToken);
-			if (update) this.acceptProgress(update);
-		} catch {
-			// Status delivery is observational. The operation request owns errors.
-		} finally {
-			if (this.#workerPollingRunId === runId) this.#workerPollingRunId = null;
-		}
-	}
-
 	beginOperation(operation: 'preview' | 'deploy'): string {
-		this.stopProgressTimers();
+		this.stopElapsedTimer();
 		const id = crypto.randomUUID();
 		this.activeRun = { id, operation };
 		this.failedOperation = null;
@@ -199,27 +222,15 @@ export class RemoteSync {
 			if (this.activeRun?.id === id)
 				this.elapsedSeconds = Math.floor((Date.now() - this.#startedAt) / 1000);
 		}, 1000);
-		if (this.isWorker()) {
-			this.#workerTimer = setInterval(() => void this.pollWorkerProgress(id), 500);
-		}
 		return id;
 	}
 
-	async failOperation(id: string, operation: 'preview' | 'deploy') {
-		if (this.activeRun?.id !== id || !this.mounted) return;
-		if (this.isWorker()) {
-			try {
-				const final = await api.profile.server.getSyncProgress(this.workerToken);
-				if (final) this.acceptProgress(final);
-			} catch {
-				// Keep the last delivered phase if the status request fails.
-			}
-		}
+	failOperation(id: string, operation: 'preview' | 'deploy') {
 		if (this.activeRun?.id !== id || !this.mounted) return;
 		if (this.progress) this.progress = { ...this.progress, status: 'failed' };
 		this.failedOperation = operation;
 		this.activeRun = null;
-		this.stopProgressTimers();
+		this.stopElapsedTimer();
 	}
 
 	completeOperation(id: string) {
@@ -227,72 +238,60 @@ export class RemoteSync {
 		this.activeRun = null;
 		this.failedOperation = null;
 		this.progress = null;
-		this.stopProgressTimers();
+		this.stopElapsedTimer();
 		return true;
 	}
 
 	#statusSeq = 0;
-	#restartRevision = 0;
-	#liveStatusSeq: number | null = null;
+	/// Answers to checks up to this one are out of date: a later check was
+	/// already applied, or Gale changed the server since they started.
+	#staleStatusSeq = 0;
+	#visibleStatusSeq = 0;
 
-	/// Silent calls never touch the loading flags: they run in the
-	/// background, keep the last status on failure, and only apply a
-	/// response that is not a step down from what is already known.
-	async loadStatus(refresh: boolean, { silent = false } = {}) {
-		// Metadata-only polls must not supersede a live refresh.
-		if (silent && (this.loadingStatus || (!refresh && this.#liveStatusSeq === this.#statusSeq)))
-			return;
-		if (!silent) this.loadingStatus = true;
+	/// Reads the deployment state from the server. Silent calls never touch
+	/// the loading flags and keep the last status when they fail.
+	async loadStatus({ silent = false } = {}) {
 		const seq = ++this.#statusSeq;
-		const restartRevision = this.#restartRevision;
-		const syncKey = serverSync.currentSyncKey();
-		if (refresh) this.#liveStatusSeq = seq;
+		if (!silent) {
+			this.#visibleStatusSeq = seq;
+			this.loadingStatus = true;
+		}
 		try {
 			const next = await api.profile.server.getSyncStatus(
-				refresh,
 				this.password,
-				this.workerToken,
 				silent ? { quiet: true } : undefined
 			);
+			if (seq <= this.#staleStatusSeq) return;
 
-			// A newer request or completed restart-state change superseded this one.
-			if (seq !== this.#statusSeq || restartRevision !== this.#restartRevision) return;
+			// The backend reports a part it couldn't read as a warning. A silent
+			// call must not replace a better known status with that.
+			const degraded =
+				(this.status?.server != null && next.server == null) ||
+				(this.status?.publicationRevision != null && next.publicationRevision == null);
+			if (silent && degraded) return;
 
-			if (silent) {
-				// A degraded response (live pieces lost to a transient
-				// failure, reported as a warning by the backend) must not
-				// overwrite a better known status.
-				const degraded =
-					this.status != null &&
-					next.warnings.length > 0 &&
-					((this.status.worker != null && next.worker == null) ||
-						(this.status.publicationRevision != null && next.publicationRevision == null) ||
-						(refresh && this.status.server != null && next.server == null));
-				if (degraded) return;
-			}
-
-			// A non-refresh response carries only publication metadata in
-			// either mode. Keep the last live server state.
-			if (!refresh && next.server == null) {
-				next.server = this.status?.server ?? null;
-			}
-			if (!refresh && next.worker && next.worker.server == null) {
-				next.worker.server = this.status?.worker?.server ?? null;
-			}
-			if (refresh && next.server != null) this.#confirmedRestartRequired = null;
+			this.#staleStatusSeq = seq;
+			if (next.server != null) this.#confirmedRestartRequired = null;
 			this.status = next;
 			this.lastRefreshAt = new Date();
-			serverSync.record(syncKey, next);
 		} catch (e) {
 			if (!silent) throw e;
 		} finally {
-			if (this.#liveStatusSeq === seq) this.#liveStatusSeq = null;
-			// A superseded call must not settle the flags of its successor.
-			if (!silent && seq === this.#statusSeq) {
+			if (seq === this.#visibleStatusSeq) {
 				this.loadingStatus = false;
-				if (refresh) this.liveChecked = true;
+				this.checked = true;
 			}
 		}
+	}
+
+	/// Takes the restart state from an operation that just changed the server,
+	/// then reads the rest of the status in the background.
+	#serverChanged(restartRequired: boolean) {
+		this.#staleStatusSeq = this.#statusSeq;
+		this.#confirmedRestartRequired = restartRequired;
+		this.preview = null;
+		this.approvedInput = '';
+		void this.loadStatus({ silent: true });
 	}
 
 	async loadPreferences() {
@@ -322,11 +321,6 @@ export class RemoteSync {
 		} finally {
 			this.savingPreferences = false;
 		}
-	}
-
-	isWorker() {
-		const mode = this.status?.mode;
-		return mode != null && mode !== 'local';
 	}
 
 	selection(scope: PreviewScope = this.previewScope): DeploySelection {
@@ -386,14 +380,12 @@ export class RemoteSync {
 			const policy = this.restartPolicy;
 			// The restart policy is bound into the plan hash, so the approval
 			// is only valid while this selection stands.
-			const operation = api.profile.server.previewSync({
+			const nextPreview = await api.profile.server.previewSync({
 				selection: selected,
 				restartPolicy: policy,
 				runId,
-				...this.#overrides
+				password: this.password
 			});
-			if (this.isWorker()) void this.pollWorkerProgress(runId);
-			const nextPreview = await operation;
 			if (!this.completeOperation(runId)) return;
 			this.previewScope = scope;
 			if (scope === 'mods') this.decisions = {};
@@ -401,7 +393,7 @@ export class RemoteSync {
 			this.policyOverrides = {};
 			this.approvedInput = JSON.stringify({ selection: selected, restartPolicy: policy });
 		} catch (error) {
-			await this.failOperation(runId, 'preview');
+			this.failOperation(runId, 'preview');
 			await message(error instanceof Error ? error.message : String(error), {
 				title: m.serverSync_preview(),
 				kind: 'error'
@@ -433,7 +425,7 @@ export class RemoteSync {
 		this.savingPolicy = true;
 		this.policyOverrides[path] = policy;
 		try {
-			await api.profile.server.setConfigPolicy(path, policy, this.password, this.workerToken);
+			await api.profile.server.setConfigPolicy(path, policy, this.password);
 			// The command persists the policy but returns nothing, so the
 			// confirmed value is folded into the rendered preview here.
 			const entry = this.preview?.plan.configEntries.find((entry) => entry.path === path);
@@ -456,12 +448,8 @@ export class RemoteSync {
 		if (!(await confirm(m.serverSync_acknowledgeRestartConfirm()))) return;
 		this.acknowledgingRestart = true;
 		try {
-			await api.profile.server.acknowledgeExternalRestart(this.password, this.workerToken);
-			this.#restartRevision++;
-			this.#confirmedRestartRequired = false;
-			this.preview = null;
-			this.approvedInput = '';
-			await this.loadStatus(true, { silent: true });
+			await api.profile.server.acknowledgeExternalRestart(this.password);
+			this.#serverChanged(false);
 		} catch (error) {
 			await message(error instanceof Error ? error.message : String(error), {
 				title: m.serverSync_acknowledgeRestartFailed(),
@@ -472,30 +460,50 @@ export class RemoteSync {
 		}
 	}
 
-	async deploy(force = false) {
+	/// Restarts the server for changes already deployed. The backend refuses
+	/// while anyone is playing.
+	async restartNow() {
+		this.restarting = true;
+		try {
+			const { restart, warning } = await api.profile.server.restartOwed(this.password);
+			if (this.result) this.result.restart = restart;
+			this.#serverChanged(restart !== 'restarted');
+			if (restart === 'restarted') {
+				pushInfoToast({ message: m.serverSync_restartDone() });
+			} else {
+				await message(warning ?? this.restartLabel(restart), {
+					title: m.serverSync_restartNow(),
+					kind: 'warning'
+				});
+			}
+		} catch (error) {
+			await message(error instanceof Error ? error.message : String(error), {
+				title: m.serverSync_restartNowFailed(),
+				kind: 'error'
+			});
+		} finally {
+			this.restarting = false;
+		}
+	}
+
+	async deploy() {
 		if (!this.preview || this.previewDirty) return;
 		const runId = this.beginOperation('deploy');
 		this.deploying = true;
 		try {
-			const operation = api.profile.server.deploySync({
+			const nextResult = await api.profile.server.deploySync({
 				selection: this.selection(),
 				planHash: this.preview.plan.hash,
 				restartPolicy: this.restartPolicy,
-				force,
 				runId,
-				...this.#overrides
+				password: this.password
 			});
-			if (this.isWorker()) void this.pollWorkerProgress(runId);
-			const nextResult = await operation;
 			if (!this.completeOperation(runId)) return;
-			this.#restartRevision++;
-			this.#confirmedRestartRequired = nextResult.state.restartRequired;
 			this.result = nextResult;
 			this.decisions = {};
-			this.preview = null;
-			void this.loadStatus(true, { silent: true });
+			this.#serverChanged(nextResult.state.restartRequired);
 		} catch (error) {
-			await this.failOperation(runId, 'deploy');
+			this.failOperation(runId, 'deploy');
 			await message(error instanceof Error ? error.message : String(error), {
 				title: m.serverSync_deployFailedTitle(),
 				kind: 'error'
@@ -522,7 +530,7 @@ export class RemoteSync {
 		}
 	}
 
-	restartLabel(outcome: string): string {
+	restartLabel(outcome: RestartOutcome): string {
 		switch (outcome) {
 			case 'restarted':
 				return m.serverSync_restartDone();
@@ -534,8 +542,8 @@ export class RemoteSync {
 				return m.serverSync_restartUnverified();
 			case 'failed':
 				return m.serverSync_restartFailed();
-			default:
-				return outcome;
+			case 'notRequired':
+				return '';
 		}
 	}
 }

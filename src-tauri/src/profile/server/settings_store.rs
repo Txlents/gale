@@ -6,9 +6,9 @@ use tauri::AppHandle;
 
 use super::{
     secrets::{ServerSecret, ServerSecrets},
-    settings::{ProfileServerSettings, RemoteServerSettings},
+    settings::{ProfileServerSettings, RemoteServerSettings, TransportSettings},
 };
-use crate::state::ManagerExt;
+use crate::{profile::export::ModRevision, state::ManagerExt};
 
 /// Settings + optional credentials, saved together from the settings
 /// page. Empty credential fields leave stored credentials untouched;
@@ -26,10 +26,6 @@ pub struct SaveServerSettingsRequest {
     pub remote_password: String,
     #[serde(default)]
     pub remember_remote_password: bool,
-    #[serde(default)]
-    pub worker_token: String,
-    #[serde(default)]
-    pub remember_worker_token: bool,
     #[serde(default)]
     pub dat_host_password: String,
     #[serde(default)]
@@ -56,6 +52,10 @@ pub(crate) fn persist_settings(
         // A settings page opened earlier must not overwrite newer Sync-dialog
         // defaults. That dedicated command owns this client-local field.
         settings.sync_dialog = std::mem::take(&mut stored.sync_dialog);
+        settings.deployed_mods = stored
+            .deployed_mods
+            .take()
+            .filter(|_| same_server(&stored.remote.transport, &settings.remote.transport));
         *stored = settings;
     })?;
     persist_remote_credentials(secrets, &remote, request)
@@ -75,12 +75,6 @@ fn persist_remote_credentials(
         ServerSecret::required_by(&remote.transport),
         &request.remote_password,
         request.remember_remote_password,
-    )?;
-    persist_credential(
-        secrets,
-        Some(ServerSecret::WorkerToken),
-        &request.worker_token,
-        request.remember_worker_token,
     )?;
     persist_credential(
         secrets,
@@ -118,10 +112,35 @@ pub(crate) fn update_settings_for(
     profile.save(app, true)
 }
 
+fn same_server(a: &TransportSettings, b: &TransportSettings) -> bool {
+    a.describe_target() == b.describe_target()
+}
+
+/// Records the published mods the server at `target` was seen running, unless
+/// the profile was pointed at another server in the meantime.
+pub(crate) fn remember_deployed_mods(
+    app: &AppHandle,
+    profile_id: i64,
+    target: &TransportSettings,
+    revision: Option<&ModRevision>,
+) -> eyre::Result<()> {
+    let mut manager = app.lock_manager();
+    let (_, profile) = manager.profile_by_id_mut(profile_id)?;
+    let Some(settings) = &mut profile.server_settings else {
+        return Ok(());
+    };
+    if !same_server(&settings.remote.transport, target)
+        || settings.deployed_mods.as_ref() == revision
+    {
+        return Ok(());
+    }
+    settings.deployed_mods = revision.cloned();
+    profile.save(app, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::server::settings::TransportSettings;
 
     /// Every credential stored, in the order the assertion tuples use.
     fn fully_stocked_secrets() -> ServerSecrets {
@@ -134,7 +153,6 @@ mod tests {
             ServerSecret::FtpPassword,
             ServerSecret::SshKeyPassphrase,
             ServerSecret::DatHostPassword,
-            ServerSecret::WorkerToken,
         ] {
             secrets.set(secret, "stored").unwrap();
         }
@@ -142,14 +160,13 @@ mod tests {
     }
 
     /// Presence of every secret, in `fully_stocked_secrets` order.
-    fn stored(secrets: &ServerSecrets) -> [bool; 6] {
+    fn stored(secrets: &ServerSecrets) -> [bool; 5] {
         [
             secrets.has(ServerSecret::GamePassword).unwrap(),
             secrets.has(ServerSecret::SftpPassword).unwrap(),
             secrets.has(ServerSecret::FtpPassword).unwrap(),
             secrets.has(ServerSecret::SshKeyPassphrase).unwrap(),
             secrets.has(ServerSecret::DatHostPassword).unwrap(),
-            secrets.has(ServerSecret::WorkerToken).unwrap(),
         ]
     }
 
@@ -163,23 +180,20 @@ mod tests {
             remember_game_password: true,
             remote_password: String::new(),
             remember_remote_password: true,
-            worker_token: String::new(),
-            remember_worker_token: true,
             dat_host_password: String::new(),
             remember_dat_host_password: true,
         }
     }
 
-    const ALL: [bool; 6] = [true; 6];
+    const ALL: [bool; 5] = [true; 5];
     const SFTP: usize = 1;
     const FTP: usize = 2;
     const KEY: usize = 3;
     const DATHOST: usize = 4;
-    const TOKEN: usize = 5;
 
     /// Only the flag's own credential is dropped. Index `cleared` is the
     /// one slot that flips to false.
-    fn assert_only_cleared(cleared: usize, stored: [bool; 6]) {
+    fn assert_only_cleared(cleared: usize, stored: [bool; 5]) {
         let mut expected = ALL;
         expected[cleared] = false;
         assert_eq!(stored, expected, "only slot {cleared} should be cleared");
@@ -240,13 +254,7 @@ mod tests {
         persist_remote_credentials(&secrets, &request.settings.remote, &request).unwrap();
         assert_eq!(stored(&secrets), ALL);
 
-        // Worker token and DatHost password are independent flags.
-        let secrets = fully_stocked_secrets();
-        let mut request = save_request(RemoteServerSettings::default());
-        request.remember_worker_token = false;
-        persist_remote_credentials(&secrets, &request.settings.remote, &request).unwrap();
-        assert_only_cleared(TOKEN, stored(&secrets));
-
+        // The DatHost password has its own flag.
         let secrets = fully_stocked_secrets();
         let mut request = save_request(RemoteServerSettings::default());
         request.remember_dat_host_password = false;
@@ -273,7 +281,10 @@ mod tests {
             Some("new-remote-password")
         );
         assert_eq!(
-            secrets.get(ServerSecret::WorkerToken).unwrap().as_deref(),
+            secrets
+                .get(ServerSecret::DatHostPassword)
+                .unwrap()
+                .as_deref(),
             Some("stored")
         );
     }

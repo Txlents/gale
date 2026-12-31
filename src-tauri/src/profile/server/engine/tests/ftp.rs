@@ -59,25 +59,6 @@ fn open_ftps(server: &remote::fake_ftp::FakeFtp) -> Result<Session> {
     )
 }
 
-fn ftps_ops(addr: std::net::SocketAddr, certificate: &str) -> Result<Box<dyn RemoteOps>> {
-    let settings = TransportSettings {
-        protocol: RemoteProtocol::Ftps,
-        host: "127.0.0.1".to_owned(),
-        port: addr.port(),
-        username: "u".to_owned(),
-        server_directory: "/".to_owned(),
-        authentication: RemoteAuthentication::Password,
-        trusted_certificate: Some(certificate.to_owned()),
-        ..Default::default()
-    };
-    match remote::connect(&settings, "pw")? {
-        ConnectionAttempt::Connected(conn) => Ok(conn),
-        _ => {
-            eyre::bail!("pinned fake FTPS certificate was not accepted");
-        }
-    }
-}
-
 /// Deploys `desired` onto the fake host and finishes the operation,
 /// leaving an unchanged remote for the phase under test.
 fn deploy_initial(
@@ -85,32 +66,21 @@ fn deploy_initial(
     publication: &FetchedPublication,
     desired: &DesiredDeployment,
 ) {
-    let addr = server.addr;
-    let certificate = server.trusted_certificate().unwrap();
     let mut session = open_ftps(server).unwrap();
     let deployment = deploy(
         &mut session,
-        move || ftps_ops(addr, &certificate),
         publication,
         desired,
         &selection(true, false),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
-    finish(
-        &mut session,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    finish(&mut session, deployment, RestartOutcome::NotRequired).unwrap();
 }
 
 #[test]
-fn ftps_preview_recovers_after_reset_without_reupload_or_stranded_lease() {
+fn ftps_preview_recovers_after_reset_without_reupload() {
     use remote::fake_ftp::{FakeFtp, Options};
 
     let server = FakeFtp::valheim_host(Options {
@@ -125,32 +95,18 @@ fn ftps_preview_recovers_after_reset_without_reupload_or_stranded_lease() {
     }
     let fixture = mod_fixture();
     let publication = fixture.publication();
-    let addr = server.addr;
-    let certificate = server.trusted_certificate().unwrap();
     let mut deployed = open_ftps(&server).unwrap();
     let deployment = deploy(
         &mut deployed,
-        {
-            let certificate = certificate.clone();
-            move || ftps_ops(addr, &certificate)
-        },
         &publication,
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
     assert_eq!(deployment.summary.uploaded_files, 164);
-    finish(
-        &mut deployed,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    finish(&mut deployed, deployment, RestartOutcome::NotRequired).unwrap();
     drop(deployed);
 
     let mut post_deploy = open_ftps(&server).unwrap();
@@ -164,12 +120,9 @@ fn ftps_preview_recovers_after_reset_without_reupload_or_stranded_lease() {
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
     )
     .unwrap();
     assert!(recovered.plan.uploads.is_empty());
-    assert!(recovered.busy.is_none());
-    assert!(!server.has_dir("/BepInEx/config/.gale-deploy.lock"));
 
     // If the first read of a payload file and its reconnect retry both
     // fail, Preview must return the transport error instead of
@@ -182,48 +135,10 @@ fn ftps_preview_recovers_after_reset_without_reupload_or_stranded_lease() {
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
     )
     .unwrap_err();
     assert!(format!("{error:#}").contains("read failed after reconnect"));
-    assert!(!server.has_dir("/BepInEx/config/.gale-deploy.lock"));
 
-    // The in-snapshot state refresh is the authoritative connection's
-    // last read before it idles until release: its data and 226 arrive,
-    // then the server closes the connection. Release must reconnect,
-    // verify the owner, and remove the claim through that fresh
-    // connection.
-    server.reset_on_retr_of("/BepInEx/config/.gale-server-state.json", 1, true);
-    let logins_before = server
-        .commands
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|command| command.starts_with("USER "))
-        .count();
-    let completed = preview(
-        &mut post_deploy,
-        &publication,
-        &desired,
-        &selection(true, false),
-        &context(),
-        &meta(),
-    )
-    .unwrap();
-    assert!(completed.plan.uploads.is_empty());
-    assert!(completed.busy.is_none());
-    assert!(!server.has_dir("/BepInEx/config/.gale-deploy.lock"));
-    let logins_after = server
-        .commands
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|command| command.starts_with("USER "))
-        .count();
-    assert!(
-        logins_after > logins_before,
-        "lease release must reconnect after the reset"
-    );
     drop(post_deploy);
 
     let mut subsequent = open_ftps(&server).unwrap();
@@ -233,38 +148,20 @@ fn ftps_preview_recovers_after_reset_without_reupload_or_stranded_lease() {
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
     )
     .unwrap();
     assert!(next.plan.uploads.is_empty());
-    assert!(
-        next.busy.is_none(),
-        "a successful preview must leave no in-progress warning"
-    );
     let unchanged = deploy(
         &mut subsequent,
-        {
-            let certificate = certificate.clone();
-            move || ftps_ops(addr, &certificate)
-        },
         &publication,
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
         Some(&next.plan.hash),
-        false,
     )
     .unwrap();
     assert_eq!(unchanged.summary.uploaded_files, 0);
-    finish(
-        &mut subsequent,
-        unchanged,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
-    assert!(!server.has_dir("/BepInEx/config/.gale-deploy.lock"));
+    finish(&mut subsequent, unchanged, RestartOutcome::NotRequired).unwrap();
 }
 
 /// Counts received `verb` commands by their path argument, e.g.
@@ -306,12 +203,9 @@ fn ftps_preview_verifies_each_file_and_directory_exactly_once() {
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
     )
     .unwrap();
     assert!(previewed.plan.uploads.is_empty());
-    assert!(previewed.busy.is_none());
-    assert!(!server.has_dir("/BepInEx/config/.gale-deploy.lock"));
 
     assert_eq!(
         server
@@ -343,7 +237,7 @@ fn ftps_preview_verifies_each_file_and_directory_exactly_once() {
     }
 
     // Authoritative connection plus at most MAX_SNAPSHOT_READERS
-    // helpers; preview runs no heartbeat.
+    // helpers.
     assert!(
         server.peak_connections() > 1,
         "reader helpers must be opened for this fixture"
@@ -366,8 +260,6 @@ fn ftps_deploy_rejects_payload_drift_after_the_approved_preview() {
     let publication = fixture.publication();
     let desired = large_mods_payload(50);
     deploy_initial(&server, &publication, &desired);
-    let addr = server.addr;
-    let certificate = server.trusted_certificate().unwrap();
 
     let drifted = "BepInEx/plugins/Author-Mod00/Mod.dll";
     let drifted_remote = format!("/{drifted}");
@@ -384,7 +276,6 @@ fn ftps_deploy_rejects_payload_drift_after_the_approved_preview() {
             desired,
             &selection(true, false),
             &context(),
-            &meta(),
         )
         .unwrap()
         .plan
@@ -394,23 +285,15 @@ fn ftps_deploy_rejects_payload_drift_after_the_approved_preview() {
         session: &mut Session,
         publication: &FetchedPublication,
         desired: &DesiredDeployment,
-        addr: std::net::SocketAddr,
-        certificate: &str,
         hash: &str,
     ) -> Result<Deployment> {
         deploy(
             session,
-            {
-                let certificate = certificate.to_owned();
-                move || ftps_ops(addr, &certificate)
-            },
             publication,
             desired,
             &selection(true, false),
             &context(),
-            &meta(),
             Some(hash),
-            false,
         )
     }
 
@@ -420,14 +303,7 @@ fn ftps_deploy_rejects_payload_drift_after_the_approved_preview() {
     let approved = approve(&mut session, &publication, &desired);
     let replacement = vec![b'!'; staged_size as usize];
     server.seed_file(&drifted_remote, &replacement);
-    let error = match attempt(
-        &mut session,
-        &publication,
-        &desired,
-        addr,
-        &certificate,
-        &approved,
-    ) {
+    let error = match attempt(&mut session, &publication, &desired, &approved) {
         Err(error) => error,
         Ok(_) => panic!("a stale approval must be rejected"),
     };
@@ -440,19 +316,11 @@ fn ftps_deploy_rejects_payload_drift_after_the_approved_preview() {
         Some(replacement),
         "a stale deploy must not overwrite the remote file"
     );
-    assert!(!server.has_dir("/BepInEx/config/.gale-deploy.lock"));
 
     // A deletion between approval and execution is stale too.
     let approved = approve(&mut session, &publication, &desired);
     server.remove_file(&drifted_remote);
-    let error = match attempt(
-        &mut session,
-        &publication,
-        &desired,
-        addr,
-        &certificate,
-        &approved,
-    ) {
+    let error = match attempt(&mut session, &publication, &desired, &approved) {
         Err(error) => error,
         Ok(_) => panic!("a stale approval must be rejected"),
     };
@@ -461,14 +329,14 @@ fn ftps_deploy_rejects_payload_drift_after_the_approved_preview() {
         "expected the stale-plan error, got: {error:#}"
     );
     assert!(server.file(&drifted_remote).is_none());
-    assert!(!server.has_dir("/BepInEx/config/.gale-deploy.lock"));
-    // Authoritative + heartbeat slot + readers, across every deploy above.
+    // Authoritative + its replacement while reconnecting + readers, across
+    // every deploy above.
     assert!(server.peak_connections() <= 2 + MAX_SNAPSHOT_READERS);
 }
 
 /// Preview is read-only on every connection, including its snapshot
 /// helpers: during an unchanged preview the fake server receives no
-/// mutating command, not even for the deployment lease.
+/// mutating command.
 #[test]
 fn ftps_preview_reader_connections_never_mutate_payload_paths() {
     use remote::fake_ftp::{FakeFtp, Options};
@@ -493,7 +361,6 @@ fn ftps_preview_reader_connections_never_mutate_payload_paths() {
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
     )
     .unwrap();
     assert!(previewed.plan.uploads.is_empty());
@@ -531,29 +398,19 @@ fn deployment_state_round_trips_on_a_size_refusing_host() {
     let mut session = open_ftp(addr).unwrap();
     let deployment = deploy(
         &mut session,
-        move || ftp_ops(addr),
         &publication,
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
     assert_eq!(deployment.summary.uploaded_files, 1);
-    let first = finish(
-        &mut session,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    let first = finish(&mut session, deployment, RestartOutcome::NotRequired).unwrap();
     assert_eq!(first.operation_seq, 1);
     drop(session);
 
-    // A fresh connection reloads the exact recorded state that a
-    // worker executor would see.
+    // A fresh connection reloads the exact recorded state.
     let mut second = open_ftp(addr).unwrap();
     assert_eq!(
         state::serialize(&second.state).unwrap(),
@@ -575,24 +432,15 @@ fn deployment_state_round_trips_on_a_size_refusing_host() {
     };
     let deployment = deploy(
         &mut second,
-        move || ftp_ops(addr),
         &empty.publication(),
         &DesiredDeployment::new(),
         &selection(true, false),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
     assert_eq!(deployment.summary.removed_files, 1);
-    let second_state = finish(
-        &mut second,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    let second_state = finish(&mut second, deployment, RestartOutcome::NotRequired).unwrap();
     assert_eq!(second_state.operation_seq, 2);
 
     assert!(
@@ -609,13 +457,10 @@ fn deployment_state_round_trips_on_a_size_refusing_host() {
             .file("/BepInEx/config/.gale-server-state.json")
             .is_some()
     );
-    assert!(!server.has_dir("/BepInEx/config/.gale-deploy.lock"));
 }
 
 /// A host that refuses to return even freshly-written state cannot
-/// prove persistence. The deployment must fail closed. The holder
-/// marker still verifies the lease (its record is equally refused),
-/// and the claim is released cleanly.
+/// prove persistence. The deployment must fail closed.
 #[test]
 fn deploy_fails_when_the_state_cannot_be_verified() {
     use remote::fake_ftp::{FakeFtp, Options};
@@ -633,14 +478,11 @@ fn deploy_fails_when_the_state_cannot_be_verified() {
     let mut session = open_ftp(addr).unwrap();
     let err = deploy(
         &mut session,
-        move || ftp_ops(addr),
         &publication,
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .err()
     .expect("unverifiable state persistence must fail the deploy");
@@ -649,15 +491,7 @@ fn deploy_fails_when_the_state_cannot_be_verified() {
         format!("{err:#}").contains("failed to persist remote deployment state"),
         "expected a persistence failure, got: {err:#}"
     );
-    // The marker proved ownership even though the lease record could
-    // not be read back either.
-    assert!(
-        session
-            .warnings
-            .iter()
-            .any(|w| w.contains("marker directory"))
-    );
-    // The upload landed and the lease was released. The state temp
+    // The upload landed. The state temp
     // was written but could never be verified, so it was never
     // renamed. An unverifiable write must not become the
     // authoritative state.
@@ -666,7 +500,6 @@ fn deploy_fails_when_the_state_cannot_be_verified() {
             .file("/BepInEx/plugins/Author-ModA/ModA.dll")
             .is_some()
     );
-    assert!(!server.has_dir("/BepInEx/config/.gale-deploy.lock"));
     assert!(
         server
             .file("/BepInEx/config/.gale-server-state.json")
@@ -849,7 +682,7 @@ fn persist_state_round_trips_exact_bytes_across_fresh_ftps_connections() {
     );
 }
 
-/// A persistent config policy set under the lease survives a full
+/// A persistent config policy survives a full
 /// reconnect because decisions are part of the durable state.
 #[test]
 fn a_config_policy_persists_across_reconnects_over_ftp() {
@@ -860,14 +693,7 @@ fn a_config_policy_persists_across_reconnects_over_ftp() {
     let path = config_path("BepInEx/config/test.cfg");
 
     let mut session = open_ftp(addr).unwrap();
-    set_config_policy(
-        &mut session,
-        &path,
-        ConfigUpdatePolicy::AlwaysKeep,
-        None,
-        &meta(),
-    )
-    .unwrap();
+    set_config_policy(&mut session, &path, ConfigUpdatePolicy::AlwaysKeep, None).unwrap();
     drop(session);
 
     let second = open_ftp(addr).unwrap();
@@ -895,23 +721,14 @@ fn ftps_restricted_root_deploy_does_not_create_a_nested_loader_root() {
     );
     let deployment = deploy(
         &mut session,
-        no_connect,
         &publication,
         &desired_payload(),
         &selection(true, false),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
-    finish(
-        &mut session,
-        deployment,
-        RestartOutcome::AwaitingManual,
-        &meta(),
-    )
-    .unwrap();
+    finish(&mut session, deployment, RestartOutcome::AwaitingManual).unwrap();
     assert_eq!(
         server.file("/plugins/Author-ModA/ModA.dll"),
         Some(b"dll-bytes".to_vec())

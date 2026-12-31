@@ -516,7 +516,18 @@ impl Profile {
             sync: self.sync.clone(),
             custom_args: self.custom_args.clone(),
             missing: self.missing,
+            server_update_pending: self.server_update_pending(),
         }
+    }
+
+    fn server_update_pending(&self) -> Option<bool> {
+        let settings = self.server_settings.as_ref()?;
+        if settings.location != server::settings::ServerLocation::Remote {
+            return None;
+        }
+        let deployed = settings.deployed_mods.as_ref()?;
+        let published = self.sync.as_ref()?.latest_mods()?;
+        Some(deployed != published)
     }
 
     pub fn save(&self, app: &AppHandle, notify_frontend: bool) -> Result<()> {
@@ -549,6 +560,9 @@ pub struct FrontendProfile {
     sync: Option<sync::SyncProfileData>,
     custom_args: String,
     missing: bool,
+    /// Whether the published mods differ from the ones the remote server is
+    /// known to have. `None` when either is unknown.
+    server_update_pending: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

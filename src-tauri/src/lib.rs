@@ -2,7 +2,7 @@ use std::env;
 
 use itertools::Itertools;
 use state::ManagerExt;
-use tauri::{App, AppHandle, RunEvent};
+use tauri::{App, AppHandle, RunEvent, Window, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tracing::{debug, error, info, warn};
 
@@ -18,7 +18,6 @@ mod profile;
 mod state;
 mod thunderstore;
 mod util;
-pub mod worker;
 
 #[cfg(test)]
 mod test_support;
@@ -28,10 +27,9 @@ mod test_support;
 /// The dependency graph compiles two providers, `aws_lc_rs` (this
 /// crate, reqwest, suppaftp) and `ring` (tauri-plugin-updater), so
 /// rustls' feature-based auto-detection is ambiguous and any
-/// `ClientConfig::builder()` without an installed default panics. Every
-/// process that can open a TLS connection, the desktop app and
-/// gale-worker alike, must run this before its first TLS use.
-pub fn install_crypto_provider() {
+/// `ClientConfig::builder()` without an installed default panics. This must
+/// run before the first TLS use.
+fn install_crypto_provider() {
     if let Err(err) = rustls::crypto::aws_lc_rs::default_provider().install_default() {
         warn!(?err, "failed to install aws_lc_rs default crypto provider");
     }
@@ -69,13 +67,6 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         warn!("failed to register gale deep link protocol: {:#}", err);
     }
 
-    #[cfg(windows)]
-    tauri::async_runtime::spawn_blocking(|| {
-        if let Err(err) = profile::server::local_worker::refresh_tray_companion() {
-            warn!("failed to refresh the managed Worker tray companion: {err:#}");
-        }
-    });
-
     let args = env::args().collect_vec();
     if let Some(url) = args.get(1)
         && !deep_link::handle(app.handle(), url.to_owned())
@@ -105,7 +96,17 @@ fn event_handler(app: &AppHandle, event: RunEvent) {
     }
 }
 
+fn handle_window_event(window: &Window, event: &WindowEvent) {
+    if let WindowEvent::CloseRequested { api, .. } = event
+        && profile::server::operation::intercept_close(window)
+    {
+        api.prevent_close();
+    }
+}
+
 fn handle_single_instance(app: &AppHandle, args: Vec<String>, _cwd: String) {
+    profile::server::operation::bring_back(app);
+
     let Some(url) = args.get(1) else {
         debug!("deep link has too few arguments");
         return;
@@ -194,22 +195,15 @@ pub fn run(context: tauri::Context) {
             profile::server::commands::set_sync_dialog_preferences,
             profile::server::commands::set_dedicated_server_settings,
             profile::server::commands::test_remote_server_connection,
-            profile::server::commands::test_worker_connection,
             profile::server::commands::get_server_sync_status,
-            profile::server::commands::get_server_sync_progress,
             profile::server::commands::preview_server_sync,
             profile::server::commands::deploy_server_sync,
+            profile::server::commands::restart_owed_server,
             profile::server::commands::set_server_config_policy,
             profile::server::commands::acknowledge_external_server_restart,
-            profile::server::commands::configure_worker,
             profile::server::commands::get_dedicated_server_status,
             profile::server::commands::open_dedicated_server_dir,
             profile::server::commands::force_stop_dedicated_server,
-            profile::server::commands::get_local_worker_status,
-            profile::server::commands::provision_local_worker,
-            profile::server::commands::control_local_worker,
-            profile::server::commands::update_local_worker,
-            profile::server::commands::uninstall_local_worker,
             profile::launch::commands::get_steam_launch_options,
             profile::install::commands::install_mod,
             profile::install::commands::cancel_all_installs,
@@ -275,6 +269,7 @@ pub fn run(context: tauri::Context) {
         .plugin(tauri_plugin_window_state::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(handle_single_instance))
         .plugin(tauri_plugin_store::Builder::new().build())
+        .on_window_event(handle_window_event)
         .setup(setup)
         .build(context)
         .expect("error while running tauri application")

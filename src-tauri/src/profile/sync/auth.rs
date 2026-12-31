@@ -138,9 +138,7 @@ impl AuthCredentials {
         })
     }
 
-    /// The refresh token is the worker's long-lived credential: the sync
-    /// service rotates it on every grant and the worker journal persists
-    /// each rotation, so the seeded value only needs to be valid once.
+    #[cfg(test)]
     pub fn refresh_token(&self) -> &str {
         &self.refresh_token
     }
@@ -160,12 +158,8 @@ pub async fn login_with_oauth(app: &AppHandle) -> Result<User> {
     Ok(user)
 }
 
-/// Runs the browser OAuth flow and returns the issued credentials
-/// *without* storing them as the desktop session. The managed worker uses
-/// this to get its own credential chain: the sync service rotates the
-/// refresh token on every grant, so handing the worker a copy of the
-/// desktop's token would break whichever side refreshed second.
-pub async fn oauth_credentials(app: &AppHandle) -> Result<AuthCredentials> {
+/// Runs the browser OAuth flow and returns the issued credentials.
+async fn oauth_credentials(app: &AppHandle) -> Result<AuthCredentials> {
     // Register before opening the browser so the callback can never
     // arrive before — or be routed to — another flow.
     let callback = app.sync_auth().begin_oauth()?;
@@ -219,26 +213,6 @@ fn credentials_from_callback(url: &str) -> Result<AuthCredentials> {
     AuthCredentials::from_tokens(access_token, refresh_token)
 }
 
-/// Forces a token grant with the desktop's stored refresh token. A second
-/// OAuth login may invalidate the earlier chain, so worker provisioning
-/// calls this afterwards to find out whether the desktop session survived.
-#[cfg(windows)]
-pub async fn verify_session(app: &AppHandle) -> Result<()> {
-    let _refresh_guard = app.sync_auth().refresh_lock.lock().await;
-    app.sync_auth().flush_creds(app.db())?;
-    let refresh_token = {
-        let state = app.sync_auth();
-        let creds = state.creds();
-        creds
-            .credentials
-            .as_ref()
-            .map(|creds| creds.refresh_token.clone())
-            .ok_or_eyre("not logged in")?
-    };
-
-    refresh_desktop_token(refresh_token, app).await.map(|_| ())
-}
-
 pub async fn logout(app: &AppHandle) -> Result<()> {
     let _refresh_guard = app.sync_auth().refresh_lock.lock().await;
     app.sync_auth().set_creds(None, app.db())
@@ -266,18 +240,6 @@ fn decode_jwt<T: DeserializeOwned>(token: &str) -> Result<T> {
     serde_json::from_slice(&bytes).context("failed to deserialize json")
 }
 
-/// The `exp` claim of a sync access token, as issued by the sync service.
-#[cfg(feature = "worker")]
-pub(crate) fn access_token_expiry(access_token: &str) -> Result<DateTime<Utc>> {
-    #[derive(Debug, Deserialize)]
-    struct Expiry {
-        exp: i64,
-    }
-
-    let Expiry { exp } = decode_jwt(access_token).context("failed to decode jwt")?;
-    DateTime::from_timestamp(exp, 0).ok_or_eyre("access token expiry is out of range")
-}
-
 pub fn user_info(app: &AppHandle) -> Option<User> {
     app.sync_auth()
         .creds()
@@ -289,9 +251,9 @@ pub fn user_info(app: &AppHandle) -> Option<User> {
 /// The `POST /auth/token` answer. Every grant rotates the refresh token.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct TokenResponse {
-    pub(crate) access_token: String,
-    pub(crate) refresh_token: String,
+struct TokenResponse {
+    access_token: String,
+    refresh_token: String,
 }
 
 impl std::fmt::Debug for TokenResponse {
@@ -363,8 +325,8 @@ async fn refresh_desktop_token(refresh_token: String, app: &AppHandle) -> Result
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct GrantTokenRequest {
-    pub(crate) refresh_token: String,
+struct GrantTokenRequest {
+    refresh_token: String,
 }
 
 async fn request_token(refresh_token: String, app: &AppHandle) -> Result<String> {

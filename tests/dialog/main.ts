@@ -5,7 +5,6 @@ import '../../src/app.css';
 
 const params = new URLSearchParams(location.search);
 const saved = params.has('saved');
-const workerMode = params.get('mode') === 'worker';
 const statusCase = params.get('status') ?? '';
 let settings: unknown = params.has('unset')
 	? null
@@ -29,12 +28,11 @@ let settings: unknown = params.has('unset')
 					trustedHostKey: null,
 					trustedCertificate: null
 				},
-				executor: {
-					mode: workerMode ? 'worker' : 'local',
-					workerAddress: workerMode ? 'https://worker.example.test' : ''
-				},
-				hostControl: { provider: 'none', datHostServerId: '', datHostUsername: '' },
-				automation: { autoDeployMods: false, restartPolicy: 'manual' }
+				hostControl: {
+					provider: params.has('datHost') ? 'datHost' : 'none',
+					datHostServerId: params.has('datHost') ? 'server-1' : '',
+					datHostUsername: params.has('datHost') ? 'test-user' : ''
+				}
 			}
 		};
 let serverRunning = params.has('running');
@@ -46,29 +44,12 @@ const manyConfigs = params.has('many');
 const plannedUnchanged = Number(params.get('unchanged') ?? '0');
 const plannedUnmanaged = Number(params.get('unmanaged') ?? '0');
 let restartRequired = params.has('restart');
-const worker = {
-	workerId: 'test-worker',
-	profileId: 'sync-1',
-	autoDeployMods: false,
-	restartPolicy: 'manual',
-	observedRevision: null as string | null,
-	lastError: null as string | null,
-	pollError: null as string | null,
-	syncReauthorizationRequired: false,
-	pendingRevision: null as string | null,
-	nextAttemptAt: null as string | null,
-	lastDeployedRevision: null as string | null,
-	busy: false,
-	lastOperation: null,
-	server: null
-};
-if (params.has('deployed')) {
-	worker.lastDeployedRevision = '2026-09-21T00:00:00Z';
-	// The later publication has already been observed with the same mod payload.
-	worker.observedRevision = '2026-09-22T00:00:00Z';
-}
-if (params.has('wpending')) worker.pendingRevision = '2026-09-23T12:00:00Z';
-let workerRefreshFails = false;
+// How many people `?datHost=1` reports on the server.
+let players = Number(params.get('players') ?? '0');
+// The publication whose mods the server runs. `?status=pending` leaves it behind
+// the latest one.
+let deployedPublication =
+	statusCase === 'pending' ? '2026-09-21T00:00:00Z' : '2026-09-22T00:00:00Z';
 let publicationRevision = '2026-09-22T00:00:00Z';
 let mockAuthExpired = false;
 const profileId = params.get('profile') ?? 'first';
@@ -138,10 +119,10 @@ const configEntries = manyConfigs
 			];
 // The plan mirrors the requested selection: config entries only exist
 // when the preview targeted configs. A mods sync never computes them.
-// While the worker owes a mod payload, a mods-phase plan uploads it.
+// While the server is behind, a mods-phase plan uploads files.
 function planFor(selection: { includeMods: boolean; includeConfigs: boolean }) {
 	const uploads =
-		selection.includeMods && workerMode && worker.pendingRevision
+		selection.includeMods && deployedPublication !== publicationRevision
 			? Array.from({ length: 3 }, (_, index) => ({
 					path: `BepInEx/plugins/Pending/mod-${index}.dll`,
 					size: 1024,
@@ -161,20 +142,18 @@ function planFor(selection: { includeMods: boolean; includeConfigs: boolean }) {
 	};
 }
 
-// Local-mode server states the status panel reports in plain language.
+// Server states the status panel reports in plain language.
 function serverState() {
 	switch (statusCase) {
 		case 'upToDate':
+		case 'pending':
 			return {
-				modsRevision: '2026-09-22T00:00:00Z',
+				modsRevision: deployedPublication,
 				restartRequired,
 				lastOperation: {
 					id: 'op-1',
-					executor: 'local',
-					kind: 'manual',
-					workerId: null,
-					publicationRevision: '2026-09-22T00:00:00Z',
-					modsRevision: '2026-09-22T00:00:00Z',
+					publicationRevision: deployedPublication,
+					modsRevision: deployedPublication,
 					status: 'succeeded',
 					summary: {
 						uploadedFiles: 3,
@@ -187,13 +166,10 @@ function serverState() {
 					error: null,
 					startedAt: '2026-09-22T00:00:00Z',
 					finishedAt: '2026-09-22T00:01:00Z'
-				},
-				lease: null
+				}
 			};
 		default:
-			return restartRequired
-				? { restartRequired, modsRevision: null, lastOperation: null, lease: null }
-				: null;
+			return restartRequired ? { restartRequired, modsRevision: null, lastOperation: null } : null;
 	}
 }
 
@@ -204,22 +180,8 @@ const heldInitialSettings = new Set<() => void>();
 const failing = new Set<string>();
 if (params.has('failStatus')) failing.add('get_server_sync_status');
 if (params.has('holdStatus')) held = 'get_server_sync_status';
-let workerProgress: Record<string, unknown> | null = null;
-let progressPolls = 0;
 const progressListeners = new Set<number>();
 const authListeners = new Set<number>();
-let localWorker: Record<string, unknown> = {
-	supported: true,
-	service: 'notInstalled',
-	address: null,
-	ownership: 'none',
-	run: null,
-	worker: null,
-	workerError: null,
-	updateAvailable: false,
-	warnings: []
-};
-
 function latestRun() {
 	return calls.findLast((call) => ['preview_server_sync', 'deploy_server_sync'].includes(call.cmd));
 }
@@ -232,7 +194,7 @@ function progressPayload(patch: Record<string, unknown>) {
 		status: 'running',
 		phase: 'verifyingPayload',
 		completedPhases: 7,
-		totalPhases: operation?.cmd === 'deploy_server_sync' ? 14 : 10,
+		totalPhases: operation?.cmd === 'deploy_server_sync' ? 12 : 9,
 		completed: 0,
 		total: 24,
 		completedBytes: null,
@@ -265,35 +227,12 @@ Object.assign(window, {
 	unfail: (cmd: string) => {
 		failing.delete(cmd);
 	},
-	setWorkerProgress: (patch: Record<string, unknown> | null) => {
-		workerProgress = patch;
-	},
-	setWorkerErrors: (pollError: string | null, lastError: string | null) => {
-		worker.pollError = pollError;
-		worker.lastError = lastError;
-	},
-	setWorkerPending: (pendingRevision: string | null) => {
-		worker.pendingRevision = pendingRevision;
-	},
 	setPublicationRevision: (revision: string) => {
 		publicationRevision = revision;
 	},
-	setWorkerObservation: (observed: string | null, deployed: string | null) => {
-		worker.observedRevision = observed;
-		worker.lastDeployedRevision = deployed;
+	setPlayers: (count: number) => {
+		players = count;
 	},
-	setLocalWorkerReauthorization: (required: boolean) => {
-		worker.syncReauthorizationRequired = required;
-		const current = localWorker.worker as Record<string, unknown> | null;
-		localWorker = {
-			...localWorker,
-			worker: current ? { ...current, syncReauthorizationRequired: required } : null
-		};
-	},
-	failWorkerRefresh: (on: boolean) => {
-		workerRefreshFails = on;
-	},
-	progressPolls: () => progressPolls,
 	emitProgress: (patch: Record<string, unknown>) => {
 		for (const handler of progressListeners) {
 			(window as any).__TAURI_INTERNALS__.runCallback(handler, {
@@ -318,10 +257,6 @@ mockIPC(async (cmd, args) => {
 	// The profile a call belongs to is fixed when it arrives. A held
 	// response still describes the profile it was issued for.
 	const callProfile = activeId;
-	if (cmd === 'get_server_sync_progress') {
-		progressPolls++;
-		return workerProgress ? progressPayload(workerProgress) : null;
-	}
 	calls.push({ cmd, args: structuredClone(args) });
 	if (cmd === held)
 		await new Promise<void>((resolve) => {
@@ -371,7 +306,8 @@ mockIPC(async (cmd, args) => {
 							missing: false
 						},
 						customArgs: '',
-						missing: false
+						missing: false,
+						serverUpdatePending: params.has('sidebar') ? params.get('sidebar') === 'pending' : null
 					},
 					{
 						id: 2,
@@ -379,7 +315,8 @@ mockIPC(async (cmd, args) => {
 						modCount: 0,
 						sync: null,
 						customArgs: '',
-						missing: false
+						missing: false,
+						serverUpdatePending: null
 					}
 				],
 				activeId
@@ -455,20 +392,11 @@ mockIPC(async (cmd, args) => {
 		}
 		case 'get_dedicated_server_settings':
 			if (settings == null) return null;
-			// Profile 2 is a plain manual-sync profile. The navbar must
-			// never poll or badge it as a worker remote. `?worker2=1`
-			// makes it a second worker-mode profile instead.
+			// The second profile deploys to a host of its own.
 			if (callProfile === 2) {
-				const s = settings as any;
-				return {
-					...s,
-					remote: {
-						...s.remote,
-						executor: params.has('worker2')
-							? { mode: 'worker', workerAddress: 'https://worker2.example.test' }
-							: { mode: 'local', workerAddress: '' }
-					}
-				};
+				const second = structuredClone(settings) as any;
+				second.remote.transport.host = 'second.example.test';
+				return second;
 			}
 			return settings;
 		case 'get_saved_server_credentials':
@@ -477,8 +405,7 @@ mockIPC(async (cmd, args) => {
 				sftpPassword: saved,
 				ftpPassword: saved,
 				sshKeyPassphrase: saved,
-				datHostPassword: saved,
-				workerToken: saved
+				datHostPassword: saved
 			};
 		case 'get_dedicated_server_status':
 			return serverRunning
@@ -494,42 +421,6 @@ mockIPC(async (cmd, args) => {
 		case 'force_stop_dedicated_server':
 			serverRunning = false;
 			return;
-		case 'get_local_worker_status':
-			return localWorker;
-		case 'provision_local_worker': {
-			// Setup saves the submitted settings once the service runs,
-			// pointed at the hosted worker's loopback address.
-			const submitted = structuredClone((args as any).request.settings);
-			settings = {
-				...submitted,
-				remote: {
-					...submitted.remote,
-					executor: { mode: 'hostedWorker', workerAddress: 'http://127.0.0.1:8472' }
-				}
-			};
-			// Models same-binding credential recovery in the Worker journal.
-			if (
-				worker.syncReauthorizationRequired &&
-				worker.pollError === 'Publication check failed: sync token request failed'
-			)
-				worker.pollError = null;
-			worker.syncReauthorizationRequired = false;
-			localWorker = {
-				...localWorker,
-				service: 'running',
-				ownership: 'owned',
-				address: 'http://127.0.0.1:8472',
-				run: {
-					workerId: 'local-worker',
-					profileId: 'sync-1',
-					pid: 456,
-					phase: 'running',
-					at: '2026-09-25T00:00:00Z'
-				},
-				worker: { ...worker, workerId: 'local-worker', syncReauthorizationRequired: false }
-			};
-			return localWorker;
-		}
 		case 'set_dedicated_server_settings':
 			settings = structuredClone((args as any).request.settings);
 			return;
@@ -540,8 +431,6 @@ mockIPC(async (cmd, args) => {
 			)
 				return { status: 'certificateUntrusted', fingerprint: presentedCertificate };
 			return { status: 'connected', encrypted: true };
-		case 'test_worker_connection':
-			return { workerId: 'test-worker', autoDeployMods: false };
 		case 'plugin:event|listen':
 			if ((args as any).event === 'sync_session_expired') {
 				authListeners.add((args as any).handler);
@@ -580,52 +469,21 @@ mockIPC(async (cmd, args) => {
 		case 'get_server_sync_status':
 			// The second profile has never been published or deployed.
 			// A profile switch must show its state, not profile 1's.
-			// `?worker2=1` instead makes it a worker remote with pending
-			// work, so its badge shows amber.
 			if (callProfile === 2)
-				return params.has('worker2')
-					? {
-							mode: 'worker',
-							worker: { ...worker, pendingRevision: '2026-09-23T12:00:00Z' },
-							publicationRevision: '2026-09-25T00:00:00Z',
-							server: null,
-							credentialRequired: false,
-							warnings: []
-						}
-					: {
-							mode: 'local',
-							worker: null,
-							publicationRevision: null,
-							server: null,
-							credentialRequired: false,
-							warnings: []
-						};
-			const syncStatus = {
-				mode: workerMode ? 'worker' : 'local',
-				worker: workerMode ? worker : null,
+				return {
+					publicationRevision: null,
+					server: null,
+					credentialRequired: false,
+					warnings: []
+				};
+			return {
 				// A publication normally exists. `nopub` models a profile
 				// that has never been published.
 				publicationRevision: params.has('nopub') ? null : publicationRevision,
 				server: serverState(),
 				credentialRequired: false,
-				warnings: [] as string[]
+				warnings: []
 			};
-			// Mirrors the backend: a failed live refresh on the worker
-			// returns an Ok status without the worker payload plus a
-			// warning, rather than throwing.
-			if (
-				workerRefreshFails &&
-				(args as any).request.refresh === true &&
-				syncStatus.mode === 'worker'
-			) {
-				return {
-					...syncStatus,
-					worker: null,
-					server: null,
-					warnings: ['could not read server status: connection refused']
-				};
-			}
-			return syncStatus;
 		case 'get_sync_dialog_preferences':
 			return preferences[profileId] ?? { restartPolicy: 'manual' };
 		case 'set_sync_dialog_preferences':
@@ -635,6 +493,14 @@ mockIPC(async (cmd, args) => {
 		case 'acknowledge_external_server_restart':
 			restartRequired = false;
 			return;
+		case 'restart_owed_server':
+			if (players > 0) {
+				const reason =
+					players === 1 ? '1 player is on the server' : `${players} players are on the server`;
+				throw { message: reason, detail: reason };
+			}
+			restartRequired = false;
+			return { restart: 'restarted', warning: null };
 		case 'preview_server_sync':
 			return { plan: planFor((args as any).request.selection), warnings: [] };
 		case 'set_server_config_policy':
@@ -644,16 +510,14 @@ mockIPC(async (cmd, args) => {
 		case 'deploy_server_sync': {
 			const selection = (args as any).request.selection;
 			const plan = planFor(selection);
-			// Mirrors WorkerJournal::acknowledge_deployment: a mods-phase
-			// deploy settles the owed publication. Config-only pushes do
-			// not discharge owed mod work.
-			if (workerMode && selection.includeMods) {
-				worker.lastDeployedRevision = worker.pendingRevision ?? '2026-09-22T00:00:00Z';
-				worker.pendingRevision = null;
+			if (selection.includeMods) {
+				// With `?datHost=1` the files are in place but people are playing.
+				if (params.has('datHost') && players > 0) restartRequired = true;
+				deployedPublication = publicationRevision;
 			}
 			return {
 				plan,
-				state: {},
+				state: { ...serverState(), restartRequired },
 				summary: {
 					uploadedFiles: 0,
 					uploadedBytes: 0,
@@ -661,7 +525,7 @@ mockIPC(async (cmd, args) => {
 					configWrites: 0,
 					unchangedFiles: 0
 				},
-				restart: 'notRequired',
+				restart: restartRequired ? 'awaitingEmpty' : 'notRequired',
 				failedConfigWrites: [],
 				warnings: []
 			};

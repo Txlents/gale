@@ -13,89 +13,41 @@ for (const [scenario, expected] of [
 	});
 }
 
-test('worker poll and deployment errors render independently', async ({ page }) => {
-	await page.goto('/tests/dialog/?mode=worker');
-	const pollError = 'Publication check failed: sync token request failed';
-	const deploymentError = 'automatic deployment failed: upload failed';
-	await page.evaluate(
-		([poll, deployment]) => (window as any).setWorkerErrors(poll, deployment),
-		[pollError, deploymentError]
+test('the primary sync flow deploys mods only', async ({ page }) => {
+	await page.goto('/tests/dialog/');
+	const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
+	await remoteTab.getByRole('button', { name: 'Preview', exact: true }).click();
+	await expect(remoteTab.getByRole('button', { name: 'Deploy', exact: true })).toBeEnabled();
+	await expect(page.getByTestId('server-config-row')).toHaveCount(0);
+	const modsSelection = await page.evaluate(
+		() =>
+			(window as any).calls.filter((call: any) => call.cmd === 'preview_server_sync').at(-1).args
+				.request.selection
 	);
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expect(page.getByText(pollError)).toBeVisible();
-	await expect(page.getByText(deploymentError)).toBeVisible();
-
-	await page.evaluate(
-		(deployment) => (window as any).setWorkerErrors(null, deployment),
-		deploymentError
-	);
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expect(page.getByText(pollError)).toHaveCount(0);
-	await expect(page.getByText(deploymentError)).toBeVisible();
-});
-
-test('a pending publication is owed mods; routine status never reports config work', async ({
-	page
-}) => {
-	await page.goto('/tests/dialog/?mode=worker&restart');
-	await page.evaluate(() => (window as any).setWorkerPending('2026-09-23T12:00:00Z'));
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expect(page.getByText('Update pending')).toBeVisible();
-	await expect(
-		page.getByText(
-			'A publication is pending. Deploy its mod updates manually, or enable automatic mod deployment.'
-		)
-	).toBeVisible();
-	// Config divergence is server-owned state, never routine pending
-	// work: even a populated status summary carries no config lines.
-	await expect(page.getByText(/config file\(s\) awaiting a decision/)).toHaveCount(0);
-	await expect(page.getByText(/config sync/i)).toHaveCount(0);
-	await page.evaluate(() => (window as any).setWorkerPending(null));
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expect(page.getByText('Update pending')).toHaveCount(0);
-});
-
-for (const mode of ['local', 'worker']) {
-	test(`${mode}: the primary sync flow deploys mods only`, async ({ page }) => {
-		await page.goto(`/tests/dialog/?mode=${mode}`);
-		const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
-		await remoteTab.getByRole('button', { name: 'Preview', exact: true }).click();
-		await expect(remoteTab.getByRole('button', { name: 'Deploy', exact: true })).toBeEnabled();
-		await expect(page.getByTestId('server-config-row')).toHaveCount(0);
-		const modsSelection = await page.evaluate(
-			() =>
-				(window as any).calls.filter((call: any) => call.cmd === 'preview_server_sync').at(-1).args
-					.request.selection
-		);
-		expect(modsSelection).toEqual({
-			includeMods: true,
-			includeConfigs: false,
-			applyConfigs: [],
-			restoreConfigs: [],
-			declineConfigs: []
-		});
-		await remoteTab.getByRole('button', { name: 'Deploy', exact: true }).click();
-		await expect(page.getByText('Mod deployment finished.')).toBeVisible();
-		// Config deployment stays available as a separate explicit action.
-		await remoteTab.getByText('Server config files', { exact: true }).click();
-		await remoteTab.getByRole('button', { name: 'Preview config changes', exact: true }).click();
-		await expect(page.getByTestId('server-config-row')).toHaveCount(1);
-		const configSelection = await page.evaluate(
-			() =>
-				(window as any).calls.filter((call: any) => call.cmd === 'preview_server_sync').at(-1).args
-					.request.selection
-		);
-		expect(configSelection).toMatchObject({ includeMods: false, includeConfigs: true });
-		await expect(
-			remoteTab.getByRole('button', { name: 'Push configs', exact: true })
-		).toBeEnabled();
+	expect(modsSelection).toEqual({
+		includeMods: true,
+		includeConfigs: false,
+		applyConfigs: [],
+		restoreConfigs: [],
+		declineConfigs: []
 	});
-}
+	await remoteTab.getByRole('button', { name: 'Deploy', exact: true }).click();
+	await expect(page.getByText('Mod deployment finished.')).toBeVisible();
+	// Config deployment stays available as a separate explicit action.
+	await remoteTab.getByText('Server config files', { exact: true }).click();
+	await remoteTab.getByRole('button', { name: 'Preview config changes', exact: true }).click();
+	await expect(page.getByTestId('server-config-row')).toHaveCount(1);
+	const configSelection = await page.evaluate(
+		() =>
+			(window as any).calls.filter((call: any) => call.cmd === 'preview_server_sync').at(-1).args
+				.request.selection
+	);
+	expect(configSelection).toMatchObject({ includeMods: false, includeConfigs: true });
+	await expect(remoteTab.getByRole('button', { name: 'Push configs', exact: true })).toBeEnabled();
+});
 
-// The config-review behaviors below are identical in both sync modes;
-// they run once against the local path.
 test('a zero-change preview says so explicitly and keeps Deploy', async ({ page }) => {
-	await page.goto(`/tests/dialog/?mode=local&unchanged=166&unmanaged=2`);
+	await page.goto(`/tests/dialog/?unchanged=166&unmanaged=2`);
 	const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
 	await remoteTab.getByRole('button', { name: 'Preview', exact: true }).click();
 	await expect(
@@ -116,32 +68,32 @@ test('a zero-change preview says so explicitly and keeps Deploy', async ({ page 
 });
 
 test('restart preference survives reload and stays profile-specific', async ({ page }) => {
-	await page.goto(`/tests/dialog/?mode=local&profile=first`);
+	await page.goto(`/tests/dialog/?profile=first`);
 	const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
-	await remoteTab.getByLabel('Restart after this deploy', { exact: true }).click();
-	await page.getByRole('option', { name: 'When empty', exact: true }).click();
+	await remoteTab.getByLabel('Restart after deploy', { exact: true }).click();
+	await page.getByRole('option', { name: 'When the server is empty', exact: true }).click();
 	await page.reload();
-	await expect(remoteTab.getByLabel('Restart after this deploy', { exact: true })).toHaveText(
-		'When empty'
+	await expect(remoteTab.getByLabel('Restart after deploy', { exact: true })).toHaveText(
+		'When the server is empty'
 	);
-	await page.goto(`/tests/dialog/?mode=local&profile=second`);
+	await page.goto(`/tests/dialog/?profile=second`);
 	await expect(
-		page.getByRole('tabpanel', { name: 'Remote server' }).getByLabel('Restart after this deploy', {
+		page.getByRole('tabpanel', { name: 'Remote server' }).getByLabel('Restart after deploy', {
 			exact: true
 		})
 	).toHaveText('Never');
-	await page.goto(`/tests/dialog/?mode=local&profile=first`);
+	await page.goto(`/tests/dialog/?profile=first`);
 	await expect(
-		page.getByRole('tabpanel', { name: 'Remote server' }).getByLabel('Restart after this deploy', {
+		page.getByRole('tabpanel', { name: 'Remote server' }).getByLabel('Restart after deploy', {
 			exact: true
 		})
-	).toHaveText('When empty');
+	).toHaveText('When the server is empty');
 });
 
 test('config review retains decisions across filtering and invalidates approval', async ({
 	page
 }) => {
-	await page.goto(`/tests/dialog/?mode=local&many=1`);
+	await page.goto(`/tests/dialog/?many=1`);
 	const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
 	await remoteTab.getByRole('button', { name: 'Refresh', exact: true }).waitFor();
 	await remoteTab.getByText('Server config files', { exact: true }).click();
@@ -174,7 +126,7 @@ test('config review retains decisions across filtering and invalidates approval'
 });
 
 test('explicit restart confirmation clears the reminder', async ({ page }) => {
-	await page.goto(`/tests/dialog/?mode=local&restart=1`);
+	await page.goto(`/tests/dialog/?restart=1`);
 	const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
 	await remoteTab.getByRole('button', { name: 'Preview', exact: true }).click();
 	await expect(remoteTab.getByRole('button', { name: 'Deploy', exact: true })).toBeEnabled();
@@ -187,7 +139,7 @@ test('explicit restart confirmation clears the reminder', async ({ page }) => {
 });
 
 test('saved future policies stick, failed saves revert', async ({ page }) => {
-	await page.goto(`/tests/dialog/?mode=local&many=1`);
+	await page.goto(`/tests/dialog/?many=1`);
 	const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
 	await remoteTab.getByText('Server config files', { exact: true }).click();
 	await remoteTab.getByRole('button', { name: 'Preview config changes', exact: true }).click();
@@ -228,7 +180,7 @@ test('saved future policies stick, failed saves revert', async ({ page }) => {
 
 for (const operation of ['preview_server_sync', 'deploy_server_sync', 'set_server_config_policy']) {
 	test(`${operation} blocks another config action until it settles`, async ({ page }) => {
-		await page.goto('/tests/dialog/?mode=local');
+		await page.goto('/tests/dialog/');
 		const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
 		await remoteTab.getByText('Server config files', { exact: true }).click();
 		const preview = remoteTab.getByRole('button', { name: 'Preview config changes' });
@@ -256,7 +208,7 @@ for (const operation of ['preview_server_sync', 'deploy_server_sync', 'set_serve
 			.toBe(1);
 		await expect(preview).toBeDisabled();
 		await expect(remoteTab.getByRole('button', { name: 'Refresh', exact: true })).toBeDisabled();
-		await expect(remoteTab.getByLabel('Restart after this deploy')).toBeDisabled();
+		await expect(remoteTab.getByLabel('Restart after deploy')).toBeDisabled();
 		await page.evaluate(() => (window as any).release());
 		await expect(preview).toBeEnabled();
 	});
@@ -281,7 +233,7 @@ function lastSelection(page: Page, cmd: string) {
 }
 
 test('bulk decisions stage every pending config without a server call', async ({ page }) => {
-	await page.goto('/tests/dialog/?mode=local&mixed=1');
+	await page.goto('/tests/dialog/?mixed=1');
 	const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
 	await remoteTab.getByText('Server config files', { exact: true }).click();
 	const preview = remoteTab.getByRole('button', { name: 'Preview config changes', exact: true });
@@ -355,7 +307,7 @@ test('bulk decisions stage every pending config without a server call', async ({
 });
 
 test('bulk decisions under the review filter still cover every pending entry', async ({ page }) => {
-	await page.goto('/tests/dialog/?mode=local&mixed=1');
+	await page.goto('/tests/dialog/?mixed=1');
 	const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
 	await remoteTab.getByText('Server config files', { exact: true }).click();
 	const preview = remoteTab.getByRole('button', { name: 'Preview config changes', exact: true });
@@ -395,7 +347,7 @@ test('bulk decisions under the review filter still cover every pending entry', a
 
 test('bulk decisions preserve scroll position and focus', async ({ page }) => {
 	await page.setViewportSize({ width: 1400, height: 650 });
-	await page.goto('/tests/dialog/?mode=local&mixed=1');
+	await page.goto('/tests/dialog/?mixed=1');
 	const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
 	await remoteTab.getByText('Server config files', { exact: true }).click();
 	await remoteTab.getByRole('button', { name: 'Preview config changes', exact: true }).click();
@@ -478,9 +430,9 @@ const decidedConfigSelection = {
 test('re-previewing config decisions stays config-only while mods are pending', async ({
 	page
 }) => {
-	await page.goto('/tests/dialog/?mode=worker&wpending=1');
+	await page.goto('/tests/dialog/?status=pending');
 	const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
-	await expect(page.getByText('Update pending')).toBeVisible();
+	await expect(page.getByText('Server update available. Preview the changes.')).toBeVisible();
 
 	await remoteTab.getByText('Server config files', { exact: true }).click();
 	await remoteTab.getByRole('button', { name: 'Preview config changes', exact: true }).click();
@@ -526,13 +478,13 @@ test('re-previewing config decisions stays config-only while mods are pending', 
 
 	// A config-only push never discharges the owed mod payload.
 	await remoteTab.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expect(page.getByText('Update pending')).toBeVisible();
+	await expect(page.getByText('Server update available. Preview the changes.')).toBeVisible();
 });
 
 test('a mods preview and re-preview stay mods-only; deploying them re-reads the live status', async ({
 	page
 }) => {
-	await page.goto('/tests/dialog/?mode=worker&wpending=1');
+	await page.goto('/tests/dialog/?status=pending');
 	const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
 
 	await remoteTab.getByRole('button', { name: 'Preview', exact: true }).click();
@@ -556,24 +508,21 @@ test('a mods preview and re-preview stay mods-only; deploying them re-reads the 
 	const liveReads = () =>
 		page.evaluate(
 			() =>
-				(window as any).calls.filter(
-					(call: any) => call.cmd === 'get_server_sync_status' && call.args.request.refresh
-				).length
+				(window as any).calls.filter((call: any) => call.cmd === 'get_server_sync_status').length
 		);
 	const readsBefore = await liveReads();
 	await remoteTab.getByRole('button', { name: 'Deploy', exact: true }).click();
 	await expect(page.getByText('Mod deployment finished.')).toBeVisible();
 	expect(await lastSelection(page, 'deploy_server_sync')).toEqual(modsOnlySelection);
 
-	// Whether the pending work settled is the worker's call, so the page
-	// re-reads the live status on its own (interval ticks never do) and
-	// shows what came back instead of assuming the outcome.
+	// The page re-reads the server on its own and shows what came back
+	// instead of assuming the outcome.
 	await expect.poll(liveReads).toBeGreaterThan(readsBefore);
-	await expect(page.getByText('Update pending')).toHaveCount(0);
+	await expect(page.getByText('Server update available. Preview the changes.')).toHaveCount(0);
 });
 
 test('leaving the config workflow returns the shared preview to mods', async ({ page }) => {
-	await page.goto('/tests/dialog/?mode=local');
+	await page.goto('/tests/dialog/');
 	const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
 	await remoteTab.getByText('Server config files', { exact: true }).click();
 	await remoteTab.getByRole('button', { name: 'Preview config changes', exact: true }).click();
