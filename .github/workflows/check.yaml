@@ -3,10 +3,13 @@ run-name: Check and lint code
 
 on:
   workflow_dispatch:
-  pull_request:
+  # The publish workflow runs these checks before it builds a release.
+  workflow_call:
+  push:
     branches:
       - main
       - master
+  pull_request:
 
 jobs:
   check-backend:
