@@ -10,7 +10,7 @@ use super::{
     execute::{ensure_remote_parents, replace_remote, with_retry},
     layout::{RemoteMapper, detect_host_managed, detect_layout},
 };
-use crate::profile::server::{
+use crate::profile::server_sync::{
     paths::RemotePathBuf,
     plan::RemoteLayout,
     remote::RemoteOps,

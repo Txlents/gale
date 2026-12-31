@@ -136,7 +136,7 @@ pub struct ProfileData {
     pub custom_args: String,
     pub ignored_package_updates: Option<HashSet<Uuid>>,
     pub excluded_export_files: Option<HashSet<PathBuf>>,
-    pub server_settings: Option<profile::server::settings::ProfileServerSettings>,
+    pub server_settings: Option<profile::server::config::ProfileServerSettings>,
 }
 
 pub struct SaveData {

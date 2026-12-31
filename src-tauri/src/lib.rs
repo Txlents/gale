@@ -98,14 +98,14 @@ fn event_handler(app: &AppHandle, event: RunEvent) {
 
 fn handle_window_event(window: &Window, event: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = event
-        && profile::server::operation::intercept_close(window)
+        && profile::server_sync::operation::intercept_close(window)
     {
         api.prevent_close();
     }
 }
 
 fn handle_single_instance(app: &AppHandle, args: Vec<String>, _cwd: String) {
-    profile::server::operation::bring_back(app);
+    profile::server_sync::operation::bring_back(app);
 
     let Some(url) = args.get(1) else {
         debug!("deep link has too few arguments");
@@ -194,13 +194,13 @@ pub fn run(context: tauri::Context) {
             profile::server::commands::get_sync_dialog_preferences,
             profile::server::commands::set_sync_dialog_preferences,
             profile::server::commands::set_dedicated_server_settings,
-            profile::server::commands::test_remote_server_connection,
-            profile::server::commands::get_server_sync_status,
-            profile::server::commands::preview_server_sync,
-            profile::server::commands::deploy_server_sync,
-            profile::server::commands::restart_owed_server,
-            profile::server::commands::set_server_config_policy,
-            profile::server::commands::acknowledge_external_server_restart,
+            profile::server_sync::commands::test_remote_server_connection,
+            profile::server_sync::commands::get_server_sync_status,
+            profile::server_sync::commands::preview_server_sync,
+            profile::server_sync::commands::deploy_server_sync,
+            profile::server_sync::commands::restart_owed_server,
+            profile::server_sync::commands::set_server_config_policy,
+            profile::server_sync::commands::acknowledge_external_server_restart,
             profile::server::commands::get_dedicated_server_status,
             profile::server::commands::open_dedicated_server_dir,
             profile::server::commands::force_stop_dedicated_server,

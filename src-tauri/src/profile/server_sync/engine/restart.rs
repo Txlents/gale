@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tracing::{info, warn};
 
-use crate::profile::server::{
+use crate::profile::server_sync::{
     host::{HostControl, HostStatus},
     progress::ProgressReporter,
     settings::RestartPolicy,
@@ -36,7 +36,7 @@ impl From<RestartOutcome> for RestartReport {
 ///
 /// `NotRequired`/`Awaiting*` outcomes are recorded in the deployment state
 /// by [`finish`](super::finish); an unknown player count is never treated as empty.
-pub(in crate::profile::server) async fn apply_restart_policy_reporting(
+pub(in crate::profile::server_sync) async fn apply_restart_policy_reporting(
     host: &dyn HostControl,
     policy: RestartPolicy,
     requires_restart: bool,

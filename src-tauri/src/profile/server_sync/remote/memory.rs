@@ -4,7 +4,7 @@ use std::path::Path;
 use eyre::{Context, Result, bail};
 
 use super::{ReadOnly, ReaderConnector, RemoteEntry, RemoteOps, RemoteReader};
-use crate::profile::server::paths::RemotePath;
+use crate::profile::server_sync::paths::RemotePath;
 
 /// In-memory `RemoteOps` for engine/state/lease tests. Supplies remote
 /// filesystem state; contains no deployment logic of its own.
@@ -246,7 +246,7 @@ impl RemoteOps for MemoryRemote {
 }
 
 /// A shared handle so tests can keep observing the remote after it is
-/// boxed into a [`crate::profile::server::engine::Session`].
+/// boxed into a [`crate::profile::server_sync::engine::Session`].
 impl RemoteOps for std::sync::Arc<std::sync::Mutex<MemoryRemote>> {
     /// Helpers are another handle onto the same shared remote, so
     /// they see identical state through the read-only interface.

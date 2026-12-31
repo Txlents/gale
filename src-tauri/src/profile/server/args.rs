@@ -2,7 +2,7 @@ use std::process::Command;
 
 use eyre::{Result, bail, ensure};
 
-use super::settings::LocalServerSettings;
+use super::config::LocalServerSettings;
 use crate::game::Game;
 
 const MIN_VALHEIM_PASSWORD_LENGTH: usize = 5;

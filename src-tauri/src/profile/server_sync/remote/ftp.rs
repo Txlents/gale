@@ -23,7 +23,7 @@ use super::{
     ftps_verifier::{FtpsCertVerifier, ftps_client_config},
     inaccessible_directory,
 };
-use crate::profile::server::{
+use crate::profile::server_sync::{
     paths::RemotePath,
     settings::{RemoteProtocol, TransportSettings},
 };
@@ -661,10 +661,10 @@ mod tests {
     use super::{
         FTP_MAX_CONNECTION_AGE, FTP_MAX_TRANSFERS, FtpConnection, ftp_list_entries, ftp_store,
     };
-    use crate::profile::server::remote::{
+    use crate::profile::server_sync::remote::{
         ConnectionAttempt, IO_TIMEOUT, Reached, RemoteOps, connect,
     };
-    use crate::profile::server::settings::{RemoteProtocol, TransportSettings};
+    use crate::profile::server_sync::settings::{RemoteProtocol, TransportSettings};
 
     #[test]
     fn parses_ftp_directory_responses() {
@@ -744,9 +744,9 @@ mod tests {
 
     // ---------- live-protocol tests against the in-memory FTP server ----------
 
-    use crate::profile::server::paths::RemotePathBuf;
-    use crate::profile::server::remote::fake_ftp::{FakeFtp, Options as FakeFtpOptions};
-    use crate::profile::server::settings::RemoteAuthentication;
+    use crate::profile::server_sync::paths::RemotePathBuf;
+    use crate::profile::server_sync::remote::fake_ftp::{FakeFtp, Options as FakeFtpOptions};
+    use crate::profile::server_sync::settings::RemoteAuthentication;
 
     fn ftp_connect(server: &FakeFtp) -> FtpConnection {
         let settings = TransportSettings {

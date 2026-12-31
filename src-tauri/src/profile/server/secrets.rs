@@ -1,7 +1,7 @@
 use eyre::{Context, Result};
 use keyring::Entry;
 
-use super::settings::TransportSettings;
+use crate::profile::server_sync::settings::TransportSettings;
 
 const SERVICE: &str = "com.kesomannen.gale.dedicated-server";
 
@@ -44,7 +44,7 @@ impl ServerSecret {
     /// The credential a remote connection requires, if any. SSH agent
     /// authentication needs no stored credential.
     pub fn required_by(settings: &TransportSettings) -> Option<Self> {
-        use super::settings::{RemoteAuthentication, RemoteProtocol};
+        use crate::profile::server_sync::settings::{RemoteAuthentication, RemoteProtocol};
 
         match (settings.protocol, settings.authentication) {
             (RemoteProtocol::Sftp, RemoteAuthentication::Password) => Some(Self::SftpPassword),

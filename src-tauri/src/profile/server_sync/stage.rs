@@ -346,7 +346,7 @@ mod tests {
         game::mod_loader::{ModLoader, ModLoaderKind},
         profile::{
             export::{ModRevision, ProfileManifest, R2Mod},
-            server::spec::DeploymentSpec,
+            server_sync::spec::DeploymentSpec,
             sync::FetchedPublication,
         },
         thunderstore::{Backend, PackageIdent, VersionIdent},

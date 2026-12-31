@@ -14,7 +14,7 @@ use tracing::warn;
 use super::session::Session;
 use crate::profile::{
     export::{ConfigPath, ContentHash},
-    server::{
+    server_sync::{
         paths::{DeployPath, RemotePath, RemotePathBuf},
         plan::{ConfigAction, DeploymentPlan, DesiredDeployment, FileSource, UploadKind},
         progress::{ProgressReporter, SyncPhase},

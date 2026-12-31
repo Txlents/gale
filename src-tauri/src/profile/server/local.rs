@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use eyre::{Context, OptionExt, Result};
 use tracing::info;
 
-use super::{args, dedicated, settings::LocalServerSettings};
+use super::{args, config::LocalServerSettings, dedicated};
 use crate::{
     game::{Game, platform::Platform},
     prefs::Prefs,

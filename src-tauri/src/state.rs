@@ -16,10 +16,8 @@ use crate::{
     logger,
     prefs::Prefs,
     profile::{
-        self, ModManager,
-        install::queue::InstallQueue,
-        server::{operation::ServerOperations, runtime::ServerRuntime},
-        sync,
+        self, ModManager, install::queue::InstallQueue, server::runtime::ServerRuntime,
+        server_sync::operation::ServerOperations, sync,
     },
     thunderstore::{self, Thunderstore},
 };
