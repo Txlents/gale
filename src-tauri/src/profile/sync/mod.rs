@@ -107,9 +107,11 @@ pub struct SyncProfileData {
 }
 
 impl SyncProfileData {
-    fn observe_metadata(&mut self, metadata: &SyncProfileMetadata) {
-        assert_eq!(
-            self.id, metadata.id,
+    /// Records the newest known remote revision. An older response, such as a
+    /// cached one, changes nothing.
+    fn observe_metadata(&mut self, metadata: &SyncProfileMetadata) -> Result<()> {
+        ensure!(
+            self.id == metadata.id,
             "sync metadata belongs to another profile"
         );
         if metadata.updated_at >= self.updated_at {
@@ -117,6 +119,7 @@ impl SyncProfileData {
             self.owner = metadata.owner.clone();
             self.missing = false;
         }
+        Ok(())
     }
 }
 
@@ -393,10 +396,10 @@ fn apply_to_state(
     migrate_existing: bool,
     action: SyncArchiveAction,
 ) -> Result<apply::ConfigApplyReport> {
-    if let Some((before, after)) = install {
+    let installed_revision = install.map(|(before, after)| {
         apply::record_installer_written(before, after, applied);
-        applied.mods_revision = Some(latest.mods_revision.clone());
-    }
+        latest.mods_revision.clone()
+    });
 
     if migrate_existing {
         preseed_migration(applied, &latest);
@@ -408,7 +411,14 @@ fn apply_to_state(
         SyncArchiveAction::Clone => apply::ConfigReceiveMode::Apply,
         SyncArchiveAction::Pull => apply::ConfigReceiveMode::Review,
     };
-    apply::receive_config(profile_dir, config, applied, config_mode)
+    let report = apply::receive_config(profile_dir, config, applied, config_mode)?;
+
+    // the caller rolls the mods back when this fails, so the revision only
+    // counts as installed from here on
+    if let Some(revision) = installed_revision {
+        applied.mods_revision = Some(revision);
+    }
+    Ok(report)
 }
 
 /// Whether the profile's installed thunderstore mods exactly match the
@@ -582,6 +592,8 @@ async fn apply_archive(
         .as_mut()
         .and_then(|(imported, _)| imported.revert.take());
 
+    let installing = install.is_some();
+
     let result = (|| -> Result<apply::ConfigApplyReport> {
         if let (Some(id), Some((imported, _))) = (resolved.profile_id, install.as_ref()) {
             ensure!(imported.id == id, "synced profile changed during apply");
@@ -607,15 +619,14 @@ async fn apply_archive(
 
         // hold the queue lock through the commit so no foreign install for
         // this profile can be queued or start between the checks and the
-        // state write (queue -> manager is the established lock order)
-        let queue = app.install_queue();
-        let queue = queue.lock();
+        // state write
+        let mut manager = app.lock_manager();
+        let queue = app.install_queue().lock();
         ensure!(
             !queue.has_any_for_profile(target_id),
             "another install is queued for this profile"
         );
 
-        let mut manager = app.lock_manager();
         super::server::ensure_profile_unlocked(app, target_id)?;
         let (_, profile) = manager.profile_by_id_mut(target_id)?;
 
@@ -655,6 +666,13 @@ async fn apply_archive(
             action,
         ) {
             Ok(report) => {
+                // give up the way back before recording the new revision: if
+                // Gale dies in between, the next pull repeats this one instead
+                // of trusting a revision whose mods were rolled back
+                if installing {
+                    super::import::commit_import(&profile_dir)?;
+                    pending_revert = None;
+                }
                 profile.sync = Some(SyncProfileData {
                     id: metadata.id,
                     owner: metadata.owner,
@@ -727,10 +745,6 @@ async fn apply_archive(
             return Err(err);
         }
     };
-
-    // the pulled state is committed and verified; the backed-up originals
-    // are no longer needed
-    super::import::clear_revert_dir(&profile_dir);
 
     if !report.pending.is_empty() {
         app.emit_buffered(
@@ -817,7 +831,7 @@ pub async fn pull_profile(
                 "profile sync target changed while refreshing"
             );
             match metadata {
-                Some(metadata) => sync.observe_metadata(&metadata),
+                Some(metadata) => sync.observe_metadata(&metadata)?,
                 None => sync.missing = true,
             }
 
@@ -846,26 +860,20 @@ fn pending_config_items(profile_id: i64, app: &AppHandle) -> Result<apply::Confi
     apply::current_review_items(&profile.path, &applied)
 }
 
-/// Clones the profile's applied sync state, runs `update` on the clone, and
-/// writes it back only if the profile is still linked to the same sync id.
+/// Runs `update` on the profile's applied sync state and saves it, unless it
+/// fails. The manager stays locked throughout, so a pull can't commit in between.
 fn update_applied(
     profile_id: i64,
     app: &AppHandle,
     update: impl FnOnce(&mut AppliedState) -> Result<()>,
 ) -> Result<()> {
-    let (sync_id, mut applied) = {
-        let manager = app.lock_manager();
-        let (_, profile) = manager.profile_by_id(profile_id)?;
-        let sync = profile.sync.as_ref().ok_or_eyre("profile is not synced")?;
-        let applied = sync.applied.clone().ok_or_eyre("no applied sync state")?;
-        (sync.id.clone(), applied)
-    };
+    let mut manager = app.lock_manager();
+    let (_, profile) = manager.profile_by_id_mut(profile_id)?;
+    let sync = profile.sync.as_mut().ok_or_eyre("profile is not synced")?;
+    let mut applied = sync.applied.clone().ok_or_eyre("no applied sync state")?;
 
     update(&mut applied)?;
 
-    let mut manager = app.lock_manager();
-    let (_, profile) = manager.profile_by_id_mut(profile_id)?;
-    let sync = sync_apply_target(&mut profile.sync, &sync_id)?;
     sync.applied = Some(applied);
     profile.save(app, true)
 }
@@ -1708,12 +1716,12 @@ mod tests {
             manifest: base_manifest(),
         };
         metadata.owner.display_name = "Current owner".to_owned();
-        data.observe_metadata(&metadata);
+        data.observe_metadata(&metadata).unwrap();
         assert!(!data.missing);
 
         metadata.updated_at = synced_at + chrono::Duration::seconds(1);
         metadata.owner.display_name = "Stale owner".to_owned();
-        data.observe_metadata(&metadata);
+        data.observe_metadata(&metadata).unwrap();
         assert_eq!(data.updated_at, synced_at + chrono::Duration::seconds(2));
         assert_eq!(data.synced_at, synced_at);
         assert_eq!(data.owner.display_name, "Current owner");
@@ -1956,7 +1964,7 @@ mod tests {
             dir.path(),
             &config,
             latest_manifest.clone(),
-            None,
+            Some((&BTreeMap::new(), &BTreeMap::new())),
             false,
             SyncArchiveAction::Clone,
         );
@@ -1966,6 +1974,8 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join("a.cfg")).unwrap(), b"A");
         assert_eq!(applied.config[&p].applied, Some(hash(b"A")));
         assert_eq!(applied.latest, Some(latest_manifest.clone()));
+        // the caller rolls the installed mods back, so they must be pulled again
+        assert_eq!(applied.mods_revision, None);
 
         // retrying after removing the obstruction applies b.cfg
         std::fs::remove_dir(dir.path().join("b.cfg")).unwrap();
@@ -1973,13 +1983,14 @@ mod tests {
             &mut applied,
             dir.path(),
             &config,
-            latest_manifest,
-            None,
+            latest_manifest.clone(),
+            Some((&BTreeMap::new(), &BTreeMap::new())),
             false,
             SyncArchiveAction::Clone,
         )
         .unwrap();
 
+        assert_eq!(applied.mods_revision, Some(latest_manifest.mods_revision));
         assert_eq!(std::fs::read(dir.path().join("b.cfg")).unwrap(), b"B");
         assert_eq!(applied.config[&q].applied, Some(hash(b"B")));
         assert_eq!(report.installed, vec![q]);

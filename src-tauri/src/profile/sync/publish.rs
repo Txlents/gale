@@ -364,9 +364,7 @@ async fn reconcile_published_inner(app: &AppHandle, profile_id: i64) -> Result<(
         );
 
         if sync.updated_at != metadata.updated_at || sync.missing {
-            sync.owner = metadata.owner;
-            sync.updated_at = metadata.updated_at;
-            sync.missing = false;
+            sync.observe_metadata(&metadata)?;
             profile.save(app, true)?;
         }
 
@@ -393,23 +391,33 @@ async fn reconcile_published_inner(app: &AppHandle, profile_id: i64) -> Result<(
         // refreshing the publication snapshot says nothing about what has been
         // applied locally, so synced_at is left untouched
         sync.published = Some(state);
-        sync.owner = metadata.owner;
-        sync.updated_at = metadata.updated_at;
-        sync.missing = false;
+        sync.observe_metadata(&metadata)?;
         profile.save(app, true)?;
     }
 
     Ok(())
 }
 
-/// Refuses to publish a profile that lists the same mod twice. Runs before any request.
-fn ensure_unique_profile_mods(app: &AppHandle, profile_id: i64) -> Result<()> {
+/// Refuses to publish a profile that is still changing, or that lists the same
+/// mod twice. Runs before any request.
+fn ensure_publishable(app: &AppHandle, profile_id: i64) -> Result<()> {
     let manager = app.lock_manager();
     let (_, profile) = manager.profile_by_id(profile_id)?;
+    ensure_no_installs(app, profile_id)?;
 
     export::ensure_unique_mods(&export::build_manifest(profile).mods).context(
         "the profile has more than one copy of the same mod; uninstall every copy of each listed mod, install the one you want, then publish again",
     )
+}
+
+/// Installs write under the manager lock, so checking while holding it means the
+/// mod list read next is complete.
+fn ensure_no_installs(app: &AppHandle, profile_id: i64) -> Result<()> {
+    ensure!(
+        !app.install_queue().lock().has_any_for_profile(profile_id),
+        "please wait for mod installations to finish before publishing"
+    );
+    Ok(())
 }
 
 pub(super) async fn publish_profile(
@@ -418,20 +426,32 @@ pub(super) async fn publish_profile(
     mode: PublishMode,
 ) -> Result<()> {
     let _guard = publication_guard().await;
-    ensure_unique_profile_mods(app, profile_id)?;
+    ensure_publishable(app, profile_id)?;
     reconcile_published_inner(app, profile_id).await?;
 
-    let (profile_dir, profile_name, sync_id, published, live_manifest, live_config, excluded) = {
+    let (
+        profile_dir,
+        profile_name,
+        sync_id,
+        published,
+        live_manifest,
+        live_config,
+        excluded,
+        was_current,
+    ) = {
         let manager = app.lock_manager();
         let (_, profile) = manager.profile_by_id(profile_id)?;
+        ensure_no_installs(app, profile_id)?;
 
         let sync = profile.sync.as_ref().ok_or_eyre("profile is not synced")?;
+
+        let was_current = sync.synced_at >= sync.updated_at;
 
         // publishing mods on top of remote changes that haven't been applied
         // locally would silently revert them
         if matches!(mode, PublishMode::Mods | PublishMode::Both { .. }) {
             ensure!(
-                sync.synced_at >= sync.updated_at,
+                was_current,
                 "remote revision {} has not been applied to this profile; pull before publishing mods",
                 sync.updated_at,
             );
@@ -450,6 +470,7 @@ pub(super) async fn publish_profile(
             export::build_manifest(profile),
             export::collect_export_config(profile)?,
             profile.excluded_export_files.clone(),
+            was_current,
         )
     };
 
@@ -489,7 +510,10 @@ pub(super) async fn publish_profile(
     ensure!(sync.id == sync_id, "synced profile changed during publish");
 
     sync.published = Some(state);
-    sync.synced_at = response.updated_at;
+    // a configs-only publish doesn't bring in remote mods that were never pulled
+    if was_current {
+        sync.synced_at = response.updated_at;
+    }
     sync.updated_at = response.updated_at;
     profile.save(app, true)?;
 
@@ -498,7 +522,7 @@ pub(super) async fn publish_profile(
 
 pub(super) async fn create_profile(app: &AppHandle, profile_id: i64) -> Result<String> {
     let _guard = publication_guard().await;
-    ensure_unique_profile_mods(app, profile_id)?;
+    ensure_publishable(app, profile_id)?;
 
     let Some(user) = auth::user_info(app) else {
         bail!("not logged in");
@@ -507,6 +531,7 @@ pub(super) async fn create_profile(app: &AppHandle, profile_id: i64) -> Result<S
     let (profile_dir, profile_name, manifest, config) = {
         let manager = app.lock_manager();
         let (_, profile) = manager.profile_by_id(profile_id)?;
+        ensure_no_installs(app, profile_id)?;
 
         (
             profile.path.clone(),

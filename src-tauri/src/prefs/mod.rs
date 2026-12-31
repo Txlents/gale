@@ -14,7 +14,7 @@ use crate::{
     db::{self, Db},
     game::{self, Game, platform::Platform},
     logger,
-    profile::launch::LaunchMode,
+    profile::{ModManager, launch::LaunchMode},
     state::ManagerExt,
     thunderstore::Backend,
     util::{
@@ -278,14 +278,12 @@ impl Prefs {
         db.save_prefs(self)
     }
 
-    fn set(&mut self, value: Self, app: &AppHandle) -> Result<()> {
+    fn set(&mut self, value: Self, manager: &mut ModManager, app: &AppHandle) -> Result<()> {
         self.game_prefs = value.game_prefs;
         self.validate_game_prefs()?;
 
         if self.data_dir != value.data_dir {
             // move profile paths
-            let mut manager = app.lock_manager();
-
             let mut path = value.data_dir.to_path_buf();
             for (key, game) in &mut manager.games {
                 path.push(&*key.slug);

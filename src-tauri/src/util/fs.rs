@@ -1,9 +1,10 @@
 use std::{
     fs::{self, File},
-    io::{self, BufReader, BufWriter, Read},
+    io::{self, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
 };
 
+use eyre::{Context, OptionExt};
 use serde::{Serialize, de::DeserializeOwned};
 use tracing::warn;
 use walkdir::WalkDir;
@@ -134,6 +135,28 @@ pub fn write_json<T: Serialize + ?Sized>(
         serde_json::to_writer(writer, value)?;
     }
 
+    Ok(())
+}
+
+/// Writes a JSON file so that a crash leaves either the old or the new contents.
+pub fn write_json_atomic<T: Serialize + ?Sized>(
+    path: impl AsRef<Path>,
+    value: &T,
+) -> eyre::Result<()> {
+    let path = path.as_ref();
+    let directory = path.parent().ok_or_eyre("path has no parent directory")?;
+
+    let temporary =
+        tempfile::NamedTempFile::new_in(directory).context("failed to create temporary file")?;
+    {
+        let mut writer = BufWriter::new(temporary.as_file());
+        serde_json::to_writer(&mut writer, value).context("failed to serialize")?;
+        writer.flush().context("failed to flush")?;
+    }
+    temporary.as_file().sync_all().context("failed to sync")?;
+    temporary
+        .persist(path)
+        .with_context(|| format!("failed to replace {}", path.display()))?;
     Ok(())
 }
 

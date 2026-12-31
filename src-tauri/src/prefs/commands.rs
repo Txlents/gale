@@ -15,8 +15,8 @@ pub fn get_prefs(app: AppHandle) -> Prefs {
 
 #[command]
 pub fn set_prefs(value: Prefs, app: AppHandle) -> Result<()> {
-    let mut prefs = app.lock_prefs();
-    prefs.set(value, &app)?;
+    let mut manager = app.lock_manager();
+    app.lock_prefs().set(value, &mut manager, &app)?;
     Ok(())
 }
 

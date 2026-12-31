@@ -756,7 +756,7 @@ impl ModManager {
                 continue;
             };
 
-            let profile = Profile {
+            let mut profile = Profile {
                 path,
                 game,
                 id: saved_profile.id,
@@ -773,6 +773,12 @@ impl ModManager {
                 missing,
                 excluded_export_files: saved_profile.excluded_export_files.unwrap_or_default(),
             };
+
+            // saved along with everything else below; if it fails now, the next
+            // import into the profile tries again and reports the error
+            if !missing && let Err(err) = import::recover_interrupted_import(&mut profile) {
+                warn!(profile = %profile.name, "failed to undo an interrupted import: {err:#}");
+            }
 
             manager
                 .ensure_game(game, false, prefs, db)?

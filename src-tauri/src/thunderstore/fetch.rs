@@ -91,6 +91,8 @@ async fn fetch_single_package_loop(
 
         *is_first &= result.is_err();
 
+        drop(state);
+
         // notify frontend to show any mod updates that were just fetched
         app.lock_manager().active_profile().notify_frontend(app)?;
 

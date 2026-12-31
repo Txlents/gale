@@ -213,7 +213,9 @@ async fn fixture(app: &AppHandle, root: &std::path::Path, case: Case) -> Fixture
         .to_latest(&mut conn)
         .unwrap();
     let store = CredentialStore::default();
-    let db = Db::new(conn, store.entry());
+    let db = Db::new(conn, store.entry(), |_| {
+        Ok(crate::profile::server::secrets::in_memory_secrets())
+    });
     let credentials = match case {
         Case::Rotation => {
             json!({"user":user(), "accessToken":"expired", "tokenExpiry":0, "refreshToken":"spent-refresh"})
@@ -290,6 +292,7 @@ async fn fixture(app: &AppHandle, root: &std::path::Path, case: Case) -> Fixture
         thunderstore: Mutex::new(Thunderstore::new()),
         db,
         install_queue: InstallQueue::new(app.clone()),
+        imports: Default::default(),
         sync_auth: auth::State::new(Some(old)),
         sync_socket: sync::socket::State::new(app.clone()),
         event_buffer: EventBuffer::new(app.clone()),
@@ -432,6 +435,34 @@ async fn publication(app: AppHandle, fixture: &Fixture) {
             .is_err()
     );
     assert_eq!(fixture.api.uploads.lock().unwrap().len(), 2);
+
+    // Publishing configs while remote mods are still unpulled must not count as
+    // having pulled them.
+    let behind = json!("2025-01-01T00:00:00Z");
+    {
+        let mut manager = app.lock_manager();
+        let sync = &mut manager.active_profile_mut().sync;
+        let mut data = serde_json::to_value(sync.as_ref().unwrap()).unwrap();
+        data["syncedAt"] = behind.clone();
+        *sync = Some(serde_json::from_value(data).unwrap());
+    }
+    let shared =
+        serde_json::from_value(json!({"kind":"config", "files":["BepInEx/config/shared.cfg"]}))
+            .unwrap();
+    sync::commands::push_sync_profile(shared, 1, app.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&app.lock_manager().active_profile().sync).unwrap()["syncedAt"],
+        behind
+    );
+    let mods = serde_json::from_value(json!({"kind":"mods"})).unwrap();
+    assert!(
+        sync::commands::push_sync_profile(mods, 1, app.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.api.uploads.lock().unwrap().len(), 3);
 }
 
 #[test]

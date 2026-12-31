@@ -62,12 +62,12 @@ pub async fn query_loop(app: AppHandle) -> Result<()> {
     const INTERVAL: Duration = Duration::from_millis(500);
 
     loop {
-        {
+        let has_query = app.lock_thunderstore().current_query.is_some();
+        if has_query {
+            let manager = app.lock_manager();
             let mut thunderstore = app.lock_thunderstore();
 
             if let Some(args) = &thunderstore.current_query {
-                let manager = app.lock_manager();
-
                 let mods = thunderstore.query_mods(args, &manager).collect_vec();
                 app.emit_buffered("mod_query_result", &mods);
 
@@ -76,7 +76,7 @@ pub async fn query_loop(app: AppHandle) -> Result<()> {
                     thunderstore.current_query = None;
                 }
             }
-        };
+        }
 
         tokio::time::sleep(INTERVAL).await;
     }

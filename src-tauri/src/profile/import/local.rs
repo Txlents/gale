@@ -78,8 +78,8 @@ pub async fn import_local_mod(
             .context("failed to install dependencies")?;
     }
 
-    let prefs = app.lock_prefs();
     let mut manager = app.lock_manager();
+    let prefs = app.lock_prefs();
     crate::profile::server::ensure_profile_unlocked(app, manager.active_profile().id)?;
 
     let mod_loader = manager.active_mod_loader();

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Changed
+
+- Export keeps a file excluded even while the file is missing, when you duplicate the profile, and when you import another profile over it.
+- Publishing waits until the profile's mod installations have finished.
+
+### Fixed
+
+- Pulling, installing, or opening some pages at the same moment could freeze Gale.
+- An import could wait forever if you started it just as another installation finished.
+- When a pull fails, Gale puts back the previous mod files, versions, and settings together, and removes the mods that the pull added.
+- If Gale closes or crashes during a pull, it undoes that pull the next time it starts. Before, every later pull was blocked until you deleted a folder by hand.
+- Closing Gale while it installs mods also waits for the pull that started the installation.
+- A pull that failed while handling configs could make later pulls skip its mod updates.
+- Publishing only configs no longer hides remote mod updates that you haven't pulled.
+- Declining a config update at the same moment as a pull no longer discards the result of the pull.
+- Gale starts even if it can't read your profile sync sign-in from the system's credential store. It shows the error, and you can sign in again.
+- Deleting a profile also deletes its saved server passwords. Before, a new profile could pick them up.
+- Trace logs no longer contain the FTP password.
+
 ## 1.26.2 (2026-10-28)
 
 ### Fixed
