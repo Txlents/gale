@@ -280,9 +280,15 @@ pub async fn restart_owed(
         .context("could not check whether anyone is playing")?;
     match status.players {
         Some(0) => {}
-        Some(1) => bail!("1 player is on the server"),
-        Some(players) => bail!("{players} players are on the server"),
-        None => bail!("the host didn't say how many players are on the server"),
+        Some(1) => {
+            bail!("1 player is on the server");
+        }
+        Some(players) => {
+            bail!("{players} players are on the server");
+        }
+        None => {
+            bail!("the host didn't say how many players are on the server");
+        }
     }
 
     let report = restart::do_restart(host, Some(status), progress).await;

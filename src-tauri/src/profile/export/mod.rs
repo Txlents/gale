@@ -4,6 +4,7 @@ use std::{
     fs::{self, File},
     io::{self, Cursor, Seek, Write},
     path::{Component, Path, PathBuf},
+    str::FromStr,
     sync::LazyLock,
 };
 
@@ -231,14 +232,6 @@ macro_rules! hex_newtype {
             }
         }
 
-        impl TryFrom<&str> for $name {
-            type Error = eyre::Report;
-
-            fn try_from(value: &str) -> Result<Self, Self::Error> {
-                Self::try_from(value.to_owned())
-            }
-        }
-
         impl From<$name> for String {
             fn from(value: $name) -> Self {
                 value.0
@@ -330,11 +323,19 @@ impl TryFrom<String> for ConfigPath {
     }
 }
 
+impl FromStr for ConfigPath {
+    type Err = eyre::Report;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value.to_owned())
+    }
+}
+
 impl TryFrom<&str> for ConfigPath {
     type Error = eyre::Report;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
-        Self::try_from(value.to_owned())
+        value.parse()
     }
 }
 

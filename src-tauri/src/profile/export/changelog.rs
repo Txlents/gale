@@ -125,7 +125,7 @@ pub(super) fn generate_latest(
         // find the next version header to see where the old diff ends
         let next_index = args.changelog[offset..]
             .find("\n## ")
-            .map_or_else(|| args.changelog.len(), |next_index| next_index + offset);
+            .map_or(args.changelog.len(), |next_index| next_index + offset);
 
         args.changelog.drain(index..next_index);
 
