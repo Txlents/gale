@@ -8,6 +8,7 @@ import type {
 	TransportSettings
 } from '$lib/types';
 import games from '$lib/state/game.svelte';
+import profiles from '$lib/state/profile.svelte';
 import { confirm, message, open as openDialog } from '@tauri-apps/plugin-dialog';
 import { m } from '$lib/paraglide/messages';
 import { pushInfoToast } from '$lib/toast';
@@ -74,6 +75,15 @@ export function parsePort(value: string, label: string) {
 	return parsed;
 }
 
+/// Gives each profile a form of its own, so choices, typed credentials, and
+/// requests still in flight never reach the profile selected next.
+export class ProfileServerForm {
+	current = $derived.by(() => {
+		void profiles.activeId;
+		return new ServerFormState();
+	});
+}
+
 /// All editable server settings, credentials-in-flight, and the
 /// save/discard bookkeeping for the dedicated-server page. The form
 /// fields are shared between the local and remote tabs; secret inputs
@@ -86,7 +96,7 @@ export class ServerFormState {
 	credentials = $state<ServerCredentials>(emptyCredentials());
 	savedCredentials = $state<SavedServerCredentials | null>(null);
 	hasSavedSettings = $state(false);
-	loadingSettings = $state(false);
+	loadingSettings = $state(true);
 	saving = $state(false);
 	launching = $state(false);
 	testing = $state(false);
@@ -95,7 +105,6 @@ export class ServerFormState {
 	/// The last loaded or saved values; `null` until the first load.
 	#baseline = $state.raw<FormBaseline | null>(null);
 	#baselineJson = $derived(this.#baseline && JSON.stringify(this.#baseline));
-	#loadSeq = 0;
 	#live = $derived.by(
 		(): FormBaseline => ({
 			form: { ...this.form, location: 'local' },
@@ -143,14 +152,11 @@ export class ServerFormState {
 	});
 
 	async load() {
-		const seq = ++this.#loadSeq;
-		this.loadingSettings = true;
 		try {
 			const [value, credentials] = await Promise.all([
 				api.profile.server.getSettings(),
 				api.profile.server.getSavedCredentials().catch(() => null)
 			]);
-			if (seq !== this.#loadSeq) return;
 			this.hasSavedSettings = value !== null;
 			this.form = value ?? defaultSettings();
 			this.port = String(
@@ -164,7 +170,7 @@ export class ServerFormState {
 			this.clearSecrets();
 			this.#commitBaseline();
 		} finally {
-			if (seq === this.#loadSeq) this.loadingSettings = false;
+			this.loadingSettings = false;
 		}
 	}
 

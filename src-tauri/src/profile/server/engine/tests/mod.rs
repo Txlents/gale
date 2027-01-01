@@ -276,6 +276,146 @@ fn definite_ftp_rename_conflict_replaces_via_backup() {
     );
 }
 
+/// OpenSSH answers a rename onto an existing file with the generic status 4,
+/// because SFTP version 3 has no "already exists" status.
+#[test]
+fn sftp_deploy_replaces_an_existing_file() {
+    let publication = mod_fixture().publication();
+    let memory = remote();
+    memory.lock().unwrap().sftp_rename_semantics = true;
+
+    for bytes in [b"version 1", b"version 2"] {
+        let desired = BTreeMap::from([(
+            deploy_path("BepInEx/plugins/Author-ModA/ModA.dll"),
+            staged(bytes),
+        )]);
+        let mut session = open(memory.clone()).unwrap();
+        let deployment = deploy(
+            &mut session,
+            &publication,
+            &desired,
+            &selection(true, false),
+            &context(),
+            None,
+        )
+        .unwrap();
+        finish(&mut session, deployment, RestartOutcome::AwaitingManual).unwrap();
+        assert_eq!(
+            remote_contents(&memory, MOD_DLL_REMOTE).as_deref(),
+            Some(bytes.as_slice())
+        );
+    }
+}
+
+/// Gale stopped after it moved the new file into place, but before it deleted
+/// the previous one.
+#[test]
+fn a_leftover_backup_does_not_block_the_next_replacement() {
+    let mut remote = MemoryRemote::new();
+    remote.ftp_rename_semantics = true;
+    let target = RemotePathBuf::new(MOD_DLL_REMOTE).unwrap();
+    let temporary = target.with_suffix(".gale-upload");
+    let backup = target.with_suffix(".gale-backup");
+    remote.put_file(backup.as_str(), b"version 1");
+    remote.put_file(target.as_str(), b"version 2");
+    remote.put_file(temporary.as_str(), b"version 3");
+
+    replace_remote(&mut remote, &temporary, &target).unwrap();
+
+    assert_eq!(
+        remote.contents(target.as_str()),
+        Some(b"version 3".as_slice())
+    );
+    assert!(remote.contents(backup.as_str()).is_none());
+}
+
+/// Gale stopped after it moved the state file aside, but before the new one
+/// was in place. Starting over with an empty state would forget which files
+/// Gale owns.
+#[test]
+fn an_interrupted_state_write_keeps_the_previous_state() {
+    let publication = mod_fixture().publication();
+    let memory = remote();
+    let mut session = open(memory.clone()).unwrap();
+    let deployment = deploy(
+        &mut session,
+        &publication,
+        &desired_payload(),
+        &selection(true, false),
+        &context(),
+        None,
+    )
+    .unwrap();
+    finish(&mut session, deployment, RestartOutcome::AwaitingManual).unwrap();
+    let backup = format!("{STATE_REMOTE}.gale-backup");
+    {
+        let mut remote = memory.lock().unwrap();
+        let state = remote.files.remove(STATE_REMOTE).unwrap();
+        remote.put_file(&backup, &state);
+    }
+
+    let mut session = open(memory.clone()).unwrap();
+    assert!(
+        session
+            .state
+            .files
+            .contains_key(&deploy_path("BepInEx/plugins/Author-ModA/ModA.dll"))
+    );
+
+    acknowledge_external_restart(&mut session).unwrap();
+    assert!(!remote_state(&memory).restart_required);
+    assert!(
+        remote_contents(&memory, &backup).is_none(),
+        "an old backup must not come back if the state file is deleted later"
+    );
+}
+
+/// The first of two files was replaced before the deployment failed, so the
+/// server no longer has the mods of the last successful one.
+#[test]
+fn a_deploy_that_fails_halfway_leaves_no_deployed_revision() {
+    let publication = mod_fixture().publication();
+    let payload = |version: &str| {
+        ["A", "B"]
+            .map(|name| {
+                (
+                    deploy_path(&format!("BepInEx/plugins/Author-ModA/{name}.dll")),
+                    staged(format!("{name} {version}").as_bytes()),
+                )
+            })
+            .into_iter()
+            .collect::<DesiredDeployment>()
+    };
+    let memory = remote();
+    let mut session = open(memory.clone()).unwrap();
+    let deployment = deploy(
+        &mut session,
+        &publication,
+        &payload("1"),
+        &selection(true, false),
+        &context(),
+        None,
+    )
+    .unwrap();
+    finish(&mut session, deployment, RestartOutcome::AwaitingManual).unwrap();
+    assert!(remote_state(&memory).mods_revision.is_some());
+
+    let failing = format!("{BASE}/BepInEx/plugins/Author-ModA/B.dll.gale-upload");
+    memory.lock().unwrap().fail_always.insert(failing);
+    let mut session = open(memory.clone()).unwrap();
+    let result = deploy(
+        &mut session,
+        &publication,
+        &payload("2"),
+        &selection(true, false),
+        &context(),
+        None,
+    );
+
+    assert!(result.is_err());
+    assert_eq!(remote_state(&memory).mods_revision, None);
+}
+
 #[test]
 fn payload_deploy_uploads_and_commits_state() {
     let fixture = mod_fixture();

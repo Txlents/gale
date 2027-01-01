@@ -527,7 +527,10 @@ impl Profile {
         }
         let deployed = settings.deployed_mods.as_ref()?;
         let published = self.sync.as_ref()?.latest_mods()?;
-        Some(deployed != published)
+        Some(match deployed {
+            server::state::DeployedMods::Incomplete => true,
+            server::state::DeployedMods::Revision { revision } => revision != published,
+        })
     }
 
     pub fn save(&self, app: &AppHandle, notify_frontend: bool) -> Result<()> {

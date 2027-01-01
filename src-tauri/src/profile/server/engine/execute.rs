@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use eyre::{Context, Result, ensure};
+use eyre::{Context, Result};
 use ssh2::ErrorCode;
 use suppaftp::{FtpError, Status};
 use tracing::warn;
@@ -48,6 +48,17 @@ pub(super) fn execute(
         progress.work(removals_total, None);
     }
     let mut removed = 0;
+
+    // From the first change until the last one, the server has neither the
+    // previous mods nor the new ones.
+    let changes_payload = !plan.removals.is_empty()
+        || plan
+            .uploads
+            .iter()
+            .any(|upload| upload.kind == UploadKind::Payload);
+    if plan.mods_phase && changes_payload {
+        session.state.mods_revision = None;
+    }
 
     // ---- Removals (payload only). Failures keep the ownership record so
     // the next deployment retries instead of forgetting the file.
@@ -254,35 +265,36 @@ pub(super) fn replace_remote(
     temporary: &RemotePath,
     target: &RemotePath,
 ) -> Result<()> {
-    match ops.rename(temporary, target) {
+    let refusal = match ops.rename(temporary, target) {
         Ok(()) => return Ok(()),
-        Err(error) if is_replace_conflict(&error) => {}
+        Err(error) if is_refusal(&error) => error,
         Err(error) => {
             return Err(error).context(
                 "remote rename did not confirm whether it completed; remote filesystem may need reconciliation",
             );
         }
+    };
+
+    // FTP and most SFTP servers cannot rename over an existing file, and
+    // refuse without saying why. Verify both files before moving the existing
+    // target aside.
+    for path in [temporary, target] {
+        if !ops.is_file(path)? {
+            return Err(refusal).with_context(|| {
+                format!(
+                    "remote rename was refused while {path} was absent; remote filesystem may need reconciliation"
+                )
+            });
+        }
     }
 
-    // FTP and older SFTP servers cannot rename over an existing file. FTP
-    // also uses 550 when the source is missing, so verify both files before
-    // moving the existing target aside.
-    let backup = target.with_suffix(".gale-backup");
-    let temporary_exists = ops.is_file(temporary)?;
-    ensure!(
-        temporary_exists,
-        "remote rename was refused while {temporary} was absent; remote filesystem may need reconciliation"
-    );
-    let target_exists = ops.is_file(target)?;
-    ensure!(
-        target_exists,
-        "remote rename was refused while {target} was absent; remote filesystem may need reconciliation"
-    );
-
-    ensure!(
-        !ops.is_file(&backup)?,
-        "remote backup {backup} already exists; remote filesystem may need reconciliation"
-    );
+    // The target exists, so a backup is left over from a replacement that
+    // finished without deleting it.
+    let backup = target.backup();
+    if ops.is_file(&backup)? {
+        ops.delete_file(&backup)
+            .with_context(|| format!("failed to delete the old backup {backup}"))?;
+    }
     ops.rename(target, &backup).context(
         "could not confirm backing up the existing remote file; remote filesystem may need reconciliation",
     )?;
@@ -298,14 +310,19 @@ pub(super) fn replace_remote(
     Ok(())
 }
 
-/// Only a definite file-exists response permits the backup-and-replace
-/// sequence. A lost reply may mean the first rename already happened.
-fn is_replace_conflict(error: &eyre::Report) -> bool {
+/// Whether the server answered that it did not rename anything. A lost reply
+/// is not a refusal, because the rename may have happened.
+fn is_refusal(error: &eyre::Report) -> bool {
+    /// Statuses that report a lost connection instead of the server's answer.
+    const SFTP_NO_CONNECTION: i32 = 6;
+    const SFTP_CONNECTION_LOST: i32 = 7;
+
+    if let Some(FtpError::UnexpectedResponse(response)) = error.downcast_ref() {
+        return response.status == Status::FileUnavailable;
+    }
     matches!(
-        error.downcast_ref::<FtpError>(),
-        Some(FtpError::UnexpectedResponse(response)) if response.status == Status::FileUnavailable
-    ) || matches!(
-        error.downcast_ref::<ssh2::Error>(),
-        Some(error) if error.code() == ErrorCode::SFTP(11)
+        error.downcast_ref::<ssh2::Error>().map(ssh2::Error::code),
+        Some(ErrorCode::SFTP(status))
+            if !matches!(status, SFTP_NO_CONNECTION | SFTP_CONNECTION_LOST)
     )
 }

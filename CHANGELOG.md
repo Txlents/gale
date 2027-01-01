@@ -35,6 +35,10 @@
 - Gale starts even if it can't read your profile sync sign-in from the system's credential store. It shows the error, and you can sign in again.
 - Deleting a profile also deletes its saved server passwords. Before, a new profile could pick them up.
 - Trace logs no longer contain the FTP password.
+- Deploying over SFTP can replace files that are already on the server. Before, most servers refused every update after the first deployment.
+- When a deployment fails partway, the server page says that it didn't finish. Before, if you then published the previous mods again, Gale could show the server as up to date.
+- If a deployment is interrupted while it replaces a file, that file no longer blocks every later deployment, and Gale no longer forgets which files it manages.
+- Turning off **Remember password** in one profile no longer deletes the saved password of the next profile you open and save.
 
 ## 1.26.2 (2026-10-28)
 

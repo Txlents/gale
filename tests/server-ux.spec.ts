@@ -390,3 +390,22 @@ test('freshness compares publication times, not their text', async ({ page }) =>
 	await refresh('2026-09-22T00:00:00.500Z');
 	await expect(remote.getByText('Server update available. Preview the changes.')).toBeVisible();
 });
+
+test('a profile switch keeps no form choices or late results of the previous profile', async ({
+	page
+}) => {
+	await page.goto('/tests/dialog/?status=upToDate&saved=1');
+	const remote = page.getByRole('tabpanel', { name: 'Remote server' });
+	const host = remote.getByLabel('Host', { exact: true });
+	const remember = remote.getByLabel('Remember password');
+	await remember.uncheck();
+	await page.evaluate(() => (window as any).hold('set_dedicated_server_settings'));
+	await page.getByRole('button', { name: 'Save settings' }).click();
+
+	await page.evaluate(() => (window as any).switchProfile(2));
+	await expect(host).toHaveValue('second.example.test');
+	await page.evaluate(() => (window as any).release());
+	await expect(page.getByText('Server settings saved')).toBeVisible();
+	await expect(host).toHaveValue('second.example.test');
+	await expect(remember).toBeChecked();
+});

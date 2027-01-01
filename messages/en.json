@@ -246,6 +246,7 @@
 	"serverSync_publishedAgo": "Published {time}",
 	"serverSync_statusChecking": "Checking server...",
 	"serverSync_statusDeployed": "Mods are on the server. Preview to check for updates.",
+	"serverSync_statusIncomplete": "The last deployment did not finish. Preview and deploy again.",
 	"serverSync_statusNeverDeployed": "Server has never been deployed",
 	"serverSync_statusPending": "Server update available. Preview the changes.",
 	"serverSync_statusUpToDate": "Server is up to date",

@@ -158,6 +158,8 @@ pub struct LoadedState {
     /// Exact remote bytes, before validation removes out-of-scope entries.
     /// `None` means the state file does not exist.
     pub(super) bytes: Option<Vec<u8>>,
+    /// The state came from the backup of an interrupted replacement.
+    pub(super) from_backup: bool,
 }
 
 /// A transport failure while fetching an authoritative state file. The
@@ -240,10 +242,32 @@ impl ServerDeploymentState {
         }
     }
 
+    /// The published mods on the server, as far as this state tells.
+    pub fn deployed_mods(&self) -> Option<DeployedMods> {
+        match &self.mods_revision {
+            Some(revision) => Some(DeployedMods::Revision {
+                revision: revision.clone(),
+            }),
+            None if self.files.is_empty() => None,
+            None => Some(DeployedMods::Incomplete),
+        }
+    }
+
     pub fn record_operation(&mut self, record: OperationRecord) {
         self.operation_seq += 1;
         self.last_operation = Some(record);
     }
+}
+
+/// Which published mods are on a server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DeployedMods {
+    /// A deployment stopped partway, so the files match no publication.
+    Incomplete,
+    Revision {
+        revision: ModRevision,
+    },
 }
 
 /// Reads and validates the remote deployment state.
@@ -256,31 +280,38 @@ pub fn read_state(
     state_remote_path: &RemotePath,
 ) -> Result<LoadedState> {
     let mut warnings = Vec::new();
+    let mut read = |path: &RemotePath| {
+        ops.read(path, MAX_STATE_BYTES)
+            .map_err(|source| StateReadError {
+                path: path.to_string(),
+                source,
+            })
+    };
 
-    if let Some(bytes) = ops
-        .read(state_remote_path, MAX_STATE_BYTES)
-        .map_err(|source| StateReadError {
-            path: state_remote_path.to_string(),
-            source,
-        })?
-    {
-        let state: ServerDeploymentState =
-            serde_json::from_slice(&bytes).context("remote Gale deployment state is invalid")?;
-        let state = state.validate(spec, &mut warnings)?;
-        return Ok(LoadedState {
-            state,
-            warnings,
-            bytes: Some(bytes),
-        });
-    }
+    let bytes = read(state_remote_path)?;
+    // Only a replacement that stopped halfway leaves a backup without the file
+    // it belongs to. An empty state would forget which files Gale owns.
+    let backup = match bytes {
+        Some(_) => None,
+        None => read(&state_remote_path.backup())?,
+    };
+    let from_backup = backup.is_some();
 
-    Ok(LoadedState {
-        state: ServerDeploymentState {
+    let state = match bytes.as_ref().or(backup.as_ref()) {
+        Some(bytes) => serde_json::from_slice::<ServerDeploymentState>(bytes)
+            .context("remote Gale deployment state is invalid")?
+            .validate(spec, &mut warnings)?,
+        None => ServerDeploymentState {
             version: VERSION,
             ..Default::default()
         },
+    };
+
+    Ok(LoadedState {
+        state,
         warnings,
-        bytes: None,
+        bytes,
+        from_backup,
     })
 }
 
