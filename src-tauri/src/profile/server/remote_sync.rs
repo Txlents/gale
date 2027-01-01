@@ -1,0 +1,272 @@
+//! Preview, deploy, and restart for a profile's remote server, using its
+//! stored settings and credentials.
+
+use chrono::{DateTime, Utc};
+use eyre::{Context, OptionExt, Result};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+
+use super::{
+    engine::{DeploymentResult, Preview, RestartResult, Session},
+    host::{self, HostControl},
+    plan::DeploySelection,
+    progress::{ProgressReporter, SyncOperation},
+    secrets::{ServerSecret, ServerSecrets},
+    service::{Connector, DeployService},
+    settings::{HostSettings, RestartPolicy, TransportSettings},
+    settings_store,
+    spec::DeploymentSpec,
+    state::OperationRecord,
+};
+use crate::{
+    profile::{
+        export::{ConfigPath, ModRevision},
+        sync::{self, ConfigUpdatePolicy},
+    },
+    state::ManagerExt,
+};
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewRequest {
+    pub run_id: String,
+    pub selection: DeploySelection,
+    /// The restart policy the subsequent deploy will use. Bound into the
+    /// plan hash so a policy change after preview invalidates the approval.
+    pub restart_policy: RestartPolicy,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeployRequest {
+    pub run_id: String,
+    pub selection: DeploySelection,
+    /// Binds the deployment to the approved preview.
+    pub plan_hash: String,
+    pub restart_policy: RestartPolicy,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyRequest {
+    pub path: ConfigPath,
+    pub policy: ConfigUpdatePolicy,
+}
+
+/// The deployment state stored on the server, as the status panel shows it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerStateSummary {
+    pub mods_revision: Option<ModRevision>,
+    pub restart_required: bool,
+    pub last_operation: Option<OperationRecord>,
+}
+
+impl From<Session> for ServerStateSummary {
+    fn from(session: Session) -> Self {
+        Self {
+            mods_revision: session.state.mods_revision,
+            restart_required: session.state.restart_required,
+            last_operation: session.state.last_operation,
+        }
+    }
+}
+
+/// Everything one operation needs, captured before any await so switching the
+/// active profile can't redirect it.
+pub(crate) struct RemoteSync {
+    app: AppHandle,
+    profile_id: i64,
+    sync_id: Option<String>,
+    host_control: HostSettings,
+    service: DeployService,
+}
+
+impl RemoteSync {
+    /// The active profile's server. An empty `password` uses the stored one.
+    pub(crate) fn for_active_profile(app: &AppHandle, password: &str) -> Result<Self> {
+        let manager = app.lock_manager();
+        let profile = manager.active_profile();
+        let settings = profile
+            .server_settings
+            .as_ref()
+            .map(|settings| settings.remote.clone())
+            .ok_or_eyre("the dedicated server has not been configured yet")?;
+        let mod_loader = manager.active_mod_loader();
+        let profile_id = profile.id;
+
+        Ok(Self {
+            app: app.clone(),
+            profile_id,
+            sync_id: profile.sync.as_ref().map(|sync| sync.id().to_owned()),
+            host_control: settings.host_control,
+            service: DeployService {
+                connector: Connector {
+                    password: remote_credential(
+                        &ServerSecrets::for_profile(profile_id)?,
+                        &settings.transport,
+                        password,
+                    )?,
+                    settings: settings.transport,
+                },
+                spec: DeploymentSpec::for_loader(mod_loader)?,
+                profile_id: profile_id.to_string(),
+                game: manager.active_game().game.slug.to_string(),
+                mod_loader,
+                cache_dir: app.lock_prefs().cache_dir(),
+                http: app.http().clone(),
+            },
+        })
+    }
+
+    pub(crate) fn transport(&self) -> &TransportSettings {
+        &self.service.connector.settings
+    }
+
+    /// Reads the deployment state from the server, with any warnings.
+    pub(crate) async fn status(&self) -> Result<(ServerStateSummary, Vec<String>)> {
+        let mut session = self.service.read_session().await?;
+        let warnings = std::mem::take(&mut session.warnings);
+        let summary = ServerStateSummary::from(session);
+        self.remember_deployed_mods(summary.mods_revision.as_ref())?;
+        Ok((summary, warnings))
+    }
+
+    pub(crate) async fn preview(&self, request: PreviewRequest) -> Result<Preview> {
+        let mut progress =
+            self.reporter(request.run_id, SyncOperation::Preview, &request.selection);
+        let result = async {
+            self.service
+                .preview(
+                    self.publication().await?,
+                    request.selection,
+                    request.restart_policy,
+                    &mut progress,
+                )
+                .await
+        }
+        .await;
+        if result.is_err() {
+            progress.failed();
+        } else {
+            progress.succeeded();
+        }
+        result
+    }
+
+    pub(crate) async fn deploy(&self, request: DeployRequest) -> Result<DeploymentResult> {
+        let mut progress = self.reporter(request.run_id, SyncOperation::Deploy, &request.selection);
+        let result = async {
+            let publication = self.publication().await?;
+            let host = self.host()?;
+            self.service
+                .deploy(
+                    publication,
+                    request.selection,
+                    Some(request.plan_hash),
+                    request.restart_policy,
+                    host.as_ref(),
+                    &mut progress,
+                )
+                .await
+        }
+        .await;
+        match &result {
+            Ok(deployed) => self.remember_deployed_mods(deployed.state.mods_revision.as_ref())?,
+            Err(_) => progress.failed(),
+        }
+        result
+    }
+
+    /// Performs a restart an earlier deployment left owed, if nobody is playing.
+    pub(crate) async fn restart_owed(&self) -> Result<RestartResult> {
+        let mut progress =
+            ProgressReporter::silent(SyncOperation::Deploy, &DeploySelection::default());
+        self.service
+            .restart_owed(self.host()?.as_ref(), &mut progress)
+            .await
+    }
+
+    pub(crate) async fn set_policy(&self, request: PolicyRequest) -> Result<()> {
+        // The policy pin comes from the canonical publication, because a
+        // client-supplied value could pin the policy at the wrong revision.
+        let pinned_at = match &self.sync_id {
+            Some(id) => sync::fetch_publication(id, &self.app)
+                .await
+                .context("failed to fetch the canonical publication for the policy pin")?
+                .config
+                .get(&request.path)
+                .map(|file| file.hash.clone()),
+            None => None,
+        };
+        self.service
+            .set_config_policy(request.path, request.policy, pinned_at)
+            .await
+    }
+
+    /// Records that the user verified a restart outside Gale.
+    pub(crate) async fn acknowledge_external_restart(&self) -> Result<()> {
+        self.service.acknowledge_external_restart().await
+    }
+
+    /// When the profile was last published. `None` when it never was.
+    pub(crate) async fn publication_revision(&self) -> Result<Option<DateTime<Utc>>> {
+        let Some(id) = &self.sync_id else {
+            return Ok(None);
+        };
+        let metadata = sync::get_profile_meta(id, &self.app).await?;
+        Ok(metadata.map(|metadata| metadata.updated_at))
+    }
+
+    async fn publication(&self) -> Result<sync::FetchedPublication> {
+        let sync_id = self
+            .sync_id
+            .as_deref()
+            .ok_or_eyre("this profile is not published; publish it before syncing the server")?;
+
+        sync::fetch_publication(sync_id, &self.app)
+            .await
+            .context("failed to fetch the canonical publication")
+    }
+
+    fn host(&self) -> Result<Box<dyn HostControl>> {
+        let password =
+            ServerSecrets::for_profile(self.profile_id)?.get(ServerSecret::DatHostPassword)?;
+        Ok(host::from_settings(&self.host_control, password.as_deref()))
+    }
+
+    /// Emits progress to the page, which matches the run id before showing it.
+    fn reporter(
+        &self,
+        run_id: String,
+        operation: SyncOperation,
+        selection: &DeploySelection,
+    ) -> ProgressReporter {
+        let app = self.app.clone();
+        ProgressReporter::new(run_id, operation, selection, move |snapshot| {
+            let _ = app.emit("server_sync_operation_progress", snapshot);
+        })
+    }
+
+    /// Keeps the mods the server is known to have, so the sidebar can tell
+    /// whether a deployment is due without connecting to the server.
+    fn remember_deployed_mods(&self, revision: Option<&ModRevision>) -> Result<()> {
+        settings_store::remember_deployed_mods(
+            &self.app,
+            self.profile_id,
+            &self.service.connector.settings,
+            revision,
+        )
+    }
+}
+
+pub(crate) fn remote_credential(
+    secrets: &ServerSecrets,
+    settings: &TransportSettings,
+    provided: &str,
+) -> Result<String> {
+    match ServerSecret::required_by(settings) {
+        Some(secret) => secrets.resolve(secret, provided),
+        None => Ok(String::new()),
+    }
+}

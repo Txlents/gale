@@ -44,8 +44,7 @@ type Owners = BTreeMap<DeployPathBuf, (VersionIdent, Backend, ContentHash)>;
 /// publication order so path ownership and collision errors are deterministic.
 const MAX_STAGING_PACKAGES: usize = 4;
 
-/// How package payloads are obtained. Local mode and the worker share this
-/// contract; each supplies its own cache directory and HTTP client.
+/// How package payloads are obtained.
 pub trait PayloadSource: Send + Sync {
     /// Ensures the extracted package tree for `ident` exists, downloading
     /// and extracting it when missing. Returns the tree's root.
@@ -474,7 +473,7 @@ mod tests {
 
     #[tokio::test]
     async fn configs_only_staging_never_touches_the_mod_source() {
-        // Local/Worker parity regression: a configs-only operation must
+        // A configs-only operation must
         // not require downloading or extracting any mod package, even
         // when the publication contains enabled mods.
         let mods = vec![R2Mod {

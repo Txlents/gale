@@ -22,7 +22,6 @@ pub enum SyncPhase {
     StagingPayload,
     Connecting,
     ReadingState,
-    CheckingLease,
     RefreshingState,
     ScanningPayload,
     VerifyingPayload,
@@ -34,7 +33,6 @@ pub enum SyncPhase {
     WritingConfigs,
     PersistingState,
     ApplyingRestart,
-    ReleasingLease,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,7 +81,6 @@ impl ProgressReporter {
         phases.extend([
             SyncPhase::Connecting,
             SyncPhase::ReadingState,
-            SyncPhase::CheckingLease,
             SyncPhase::RefreshingState,
         ]);
         if selection.include_mods {
@@ -102,11 +99,7 @@ impl ProgressReporter {
                 if selection.configs.is_some() {
                     phases.push(SyncPhase::WritingConfigs);
                 }
-                phases.extend([
-                    SyncPhase::PersistingState,
-                    SyncPhase::ApplyingRestart,
-                    SyncPhase::ReleasingLease,
-                ]);
+                phases.extend([SyncPhase::PersistingState, SyncPhase::ApplyingRestart]);
             }
         }
         let current = SyncProgress {

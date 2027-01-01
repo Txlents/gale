@@ -3,9 +3,9 @@ import { expect, test } from '@playwright/test';
 test('a deferred deployment can be acknowledged when its status refresh fails', async ({
 	page
 }) => {
-	await page.goto('/tests/dialog/?mode=worker&status=upToDate&wpending=1');
+	await page.goto('/tests/dialog/?status=pending');
 	const remote = page.getByRole('tabpanel', { name: 'Remote server' });
-	await expect(remote.getByText('Server update pending', { exact: true })).toBeVisible();
+	await expect(remote.getByText('Server update available. Preview the changes.')).toBeVisible();
 
 	await page.evaluate(() => {
 		const internals = (window as any).__TAURI_INTERNALS__;
@@ -30,11 +30,10 @@ test('a deferred deployment can be acknowledged when its status refresh fails', 
 				};
 			}
 
-			if (command === 'get_server_sync_status' && deployed && args.request.refresh) {
+			if (command === 'get_server_sync_status' && deployed) {
 				return {
 					...response,
 					server: null,
-					worker: null,
 					warnings: ['could not read server status: connection failed']
 				};
 			}
@@ -45,7 +44,7 @@ test('a deferred deployment can be acknowledged when its status refresh fails', 
 
 	await remote.getByRole('button', { name: 'Preview', exact: true }).click();
 	await remote.getByRole('button', { name: 'Deploy', exact: true }).click();
-	await expect(remote.getByText('Restart deferred until the server is empty.')).toBeVisible();
+	await expect(remote.getByText(/^Not restarted/)).toBeVisible();
 
 	const confirmRestart = remote.getByRole('button', { name: 'I confirmed the restart' });
 	await expect(confirmRestart).toBeVisible();
@@ -60,68 +59,10 @@ test('a deferred deployment can be acknowledged when its status refresh fails', 
 	expect(acknowledgments).toBe(1);
 });
 
-test('a metadata poll cannot discard a live restart status after deployment', async ({ page }) => {
-	await page.clock.install();
-	await page.goto('/tests/dialog/?mode=worker&status=upToDate&wpending=1&restart=1');
-	const remote = page.getByRole('tabpanel', { name: 'Remote server' });
-	const confirmRestart = remote.getByRole('button', { name: 'I confirmed the restart' });
-	await expect(confirmRestart).toBeVisible();
-
-	await page.evaluate(() => {
-		const internals = (window as any).__TAURI_INTERNALS__;
-		const invoke = internals.invoke;
-		let deployed = false;
-		let held = false;
-
-		internals.invoke = async (command: string, args: any, options: any) => {
-			const response = await invoke(command, args, options);
-
-			if (command === 'deploy_server_sync') {
-				deployed = true;
-				return {
-					...response,
-					restart: 'awaitingEmpty',
-					state: {
-						version: 1,
-						operationSeq: 2,
-						modsRevision: null,
-						restartRequired: true,
-						lastOperation: null
-					}
-				};
-			}
-
-			if (command !== 'get_server_sync_status' || !deployed) return response;
-
-			if (!args.request.refresh) {
-				return { ...response, server: null, worker: { ...response.worker, server: null } };
-			}
-
-			const server = { ...response.server, restartRequired: false };
-
-			if (!held) {
-				held = true;
-				await new Promise<void>((resolve) => ((window as any).releaseRestartStatus = resolve));
-			}
-
-			return { ...response, server, worker: { ...response.worker, server } };
-		};
-	});
-
-	await page.clock.runFor(59_000);
-	await remote.getByRole('button', { name: 'Preview', exact: true }).click();
-	await remote.getByRole('button', { name: 'Deploy', exact: true }).click();
-	await expect(remote.getByText('Restart deferred until the server is empty.')).toBeVisible();
-	await page.waitForFunction(() => typeof (window as any).releaseRestartStatus === 'function');
-	await page.clock.runFor(2_500);
-	await page.evaluate(() => (window as any).releaseRestartStatus());
-	await expect(confirmRestart).toHaveCount(0);
-});
-
 test('a refresh started before deployment cannot erase the deployment restart state', async ({
 	page
 }) => {
-	await page.goto('/tests/dialog/?mode=worker&status=upToDate&wpending=1&restart=1');
+	await page.goto('/tests/dialog/?status=pending&restart=1');
 	const remote = page.getByRole('tabpanel', { name: 'Remote server' });
 	const confirmRestart = remote.getByRole('button', { name: 'I confirmed the restart' });
 	await expect(confirmRestart).toBeVisible();
@@ -134,11 +75,11 @@ test('a refresh started before deployment cannot erase the deployment restart st
 		internals.invoke = async (command: string, args: any, options: any) => {
 			const response = await invoke(command, args, options);
 
-			if (command === 'get_server_sync_status' && args.request.refresh && holdNext) {
+			if (command === 'get_server_sync_status' && holdNext) {
 				holdNext = false;
 				const server = { ...response.server, restartRequired: false };
 				await new Promise<void>((resolve) => ((window as any).releaseOldStatus = resolve));
-				return { ...response, server, worker: { ...response.worker, server } };
+				return { ...response, server };
 			}
 
 			if (command === 'deploy_server_sync') {
@@ -163,7 +104,7 @@ test('a refresh started before deployment cannot erase the deployment restart st
 	await page.waitForFunction(() => typeof (window as any).releaseOldStatus === 'function');
 	await remote.getByRole('button', { name: 'Preview', exact: true }).click();
 	await remote.getByRole('button', { name: 'Deploy', exact: true }).click();
-	await expect(remote.getByText('Restart deferred until the server is empty.')).toBeVisible();
+	await expect(remote.getByText(/^Not restarted/)).toBeVisible();
 	await page.evaluate(() => (window as any).releaseOldStatus());
 	await expect(remote.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled();
 	await expect(confirmRestart).toBeVisible();
@@ -176,4 +117,40 @@ test('a refresh started before deployment cannot erase the deployment restart st
 			).length
 	);
 	expect(acknowledgments).toBe(1);
+});
+
+test('Restart now refuses while someone is playing, then restarts and clears the reminder', async ({
+	page
+}) => {
+	await page.goto('/tests/dialog/?status=pending&datHost=1&players=1');
+	const remote = page.getByRole('tabpanel', { name: 'Remote server' });
+	await remote.getByRole('button', { name: 'Preview', exact: true }).click();
+	await remote.getByRole('button', { name: 'Deploy', exact: true }).click();
+	await expect(remote.getByText(/^Not restarted/)).toBeVisible();
+
+	const restart = remote.getByRole('button', { name: 'Restart now' });
+	await restart.click();
+	await expect
+		.poll(() =>
+			page.evaluate(
+				() =>
+					(window as any).calls.findLast((call: any) => call.cmd === 'plugin:dialog|message')?.args
+						.message
+			)
+		)
+		.toBe('1 player is on the server');
+	await expect(restart).toBeEnabled();
+
+	await page.evaluate(() => (window as any).setPlayers(0));
+	await restart.click();
+	await expect(restart).toHaveCount(0);
+	await expect(remote.getByText(/^Not restarted/)).toHaveCount(0);
+	await expect(remote.getByText('The server was restarted.')).toBeVisible();
+});
+
+test('Restart now is only offered when a hosting provider is set up', async ({ page }) => {
+	await page.goto('/tests/dialog/?restart=1');
+	const remote = page.getByRole('tabpanel', { name: 'Remote server' });
+	await expect(remote.getByRole('button', { name: 'I confirmed the restart' })).toBeVisible();
+	await expect(remote.getByRole('button', { name: 'Restart now' })).toHaveCount(0);
 });

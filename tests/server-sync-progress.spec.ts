@@ -22,10 +22,8 @@ async function runId(page: import('@playwright/test').Page, command: string): Pr
 	);
 }
 
-test('Local Preview and Deploy show snapshot, mutation, byte, and restart progress', async ({
-	page
-}) => {
-	await page.goto('/tests/dialog/?mode=local');
+test('Preview and Deploy show snapshot, mutation, byte, and restart progress', async ({ page }) => {
+	await page.goto('/tests/dialog/');
 	await hold(page, 'preview_server_sync');
 	await page.getByRole('button', { name: 'Preview', exact: true }).click();
 	const progress = page.getByRole('region', { name: 'Server sync progress' });
@@ -89,74 +87,10 @@ test('Local Preview and Deploy show snapshot, mutation, byte, and restart progre
 	await expect(page.getByText('Mod deployment finished.')).toBeVisible();
 });
 
-test('Worker polls its run, ignores stale snapshots, and clears progress on success', async ({
-	page
-}) => {
-	await page.goto('/tests/dialog/?mode=worker');
-	await page.evaluate(
-		(value) => (window as any).setWorkerProgress({ completed: 83, total: 166, item: value }),
-		item
-	);
-	await hold(page, 'preview_server_sync');
-	await page.getByRole('button', { name: 'Preview', exact: true }).click();
-	const progress = page.getByRole('region', { name: 'Server sync progress' });
-	await expect(progress).toContainText('83 / 166 files');
-	const oldRun = await runId(page, 'preview_server_sync');
-	await release(page);
-	await expect(progress).toHaveCount(0);
-
-	await page.evaluate(
-		(value) =>
-			(window as any).setWorkerProgress({
-				phase: 'verifyingPayload',
-				completedPhases: 7,
-				completed: 8,
-				total: 20,
-				item: value
-			}),
-		item
-	);
-	await hold(page, 'deploy_server_sync');
-	await page.getByRole('button', { name: 'Deploy', exact: true }).click();
-	await expect(progress).toContainText('8 / 20 files');
-	const polls = await page.evaluate(() => (window as any).progressPolls());
-	await page.evaluate(
-		(runId) =>
-			(window as any).setWorkerProgress({
-				runId,
-				phase: 'uploadingPayload',
-				completedPhases: 10,
-				completed: 12,
-				total: 24
-			}),
-		oldRun
-	);
-	await expect
-		.poll(() => page.evaluate(() => (window as any).progressPolls()))
-		.toBeGreaterThan(polls);
-	await expect(progress).toContainText('8 / 20 files');
-	await page.evaluate(
-		(value) =>
-			(window as any).setWorkerProgress({
-				phase: 'uploadingPayload',
-				completedPhases: 10,
-				completed: 12,
-				total: 24,
-				completedBytes: 18_400_000,
-				totalBytes: 52_100_000,
-				item: value
-			}),
-		item
-	);
-	await expect(progress).toContainText('12 / 24 files · 17.5MB / 49.7MB');
-	await release(page);
-	await expect(progress).toHaveCount(0);
-});
-
 test('failed progress keeps its phase and leaving the tab discards old events', async ({
 	page
 }) => {
-	await page.goto('/tests/dialog/?mode=local');
+	await page.goto('/tests/dialog/');
 	await hold(page, 'preview_server_sync');
 	await page.evaluate(() => (window as any).fail('preview_server_sync'));
 	await page.getByRole('button', { name: 'Preview', exact: true }).click();

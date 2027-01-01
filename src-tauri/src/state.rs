@@ -16,7 +16,10 @@ use crate::{
     logger,
     prefs::Prefs,
     profile::{
-        self, ModManager, install::queue::InstallQueue, server::runtime::ServerRuntime, sync,
+        self, ModManager,
+        install::queue::InstallQueue,
+        server::{operation::ServerOperations, runtime::ServerRuntime},
+        sync,
     },
     thunderstore::{self, Thunderstore},
 };
@@ -46,6 +49,7 @@ pub struct AppState {
     event_buffer: EventBuffer,
     is_first_run: bool,
     server_runtime: Mutex<ServerRuntime>,
+    server_operations: ServerOperations,
 }
 
 impl AppState {
@@ -98,6 +102,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
         event_buffer: EventBuffer::new(app.to_owned()),
         is_first_run: !db_existed && !migrated,
         server_runtime: Mutex::new(ServerRuntime::default()),
+        server_operations: ServerOperations::default(),
     };
 
     app.manage(state);
@@ -118,8 +123,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Gale's HTTP client without the response cache, for processes that have no
-/// app cache directory of their own, such as the worker.
+/// Gale's HTTP client without the response cache.
 pub(crate) fn base_http_client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent(concat!("Kesomannen-Gale/", env!("CARGO_PKG_VERSION")))
@@ -202,6 +206,10 @@ pub trait ManagerExt<R> {
         &self.app_state().imports
     }
 
+    fn server_operations(&self) -> &ServerOperations {
+        &self.app_state().server_operations
+    }
+
     fn sync_auth(&self) -> &sync::auth::State {
         &self.app_state().sync_auth
     }
@@ -229,7 +237,7 @@ where
     }
 }
 
-#[cfg(all(test, windows, feature = "worker"))]
+#[cfg(all(test, windows))]
 mod security_tests;
 
 #[command]

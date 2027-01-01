@@ -340,26 +340,6 @@ impl RemoteOps for FtpConnection {
         }
     }
 
-    fn claim_dir(&mut self, path: &RemotePath) -> Result<bool> {
-        self.renew_if_needed()?;
-        match self.ftp.mkdir(path.as_str()) {
-            Ok(()) => Ok(true),
-            Err(error) => {
-                let original = self.ftp.pwd()?;
-                match self.ftp.cwd(path.as_str()) {
-                    Ok(()) => {
-                        self.ftp.cwd(original)?;
-                        Ok(false)
-                    }
-                    Err(_) => {
-                        self.ftp.cwd(&original).ok();
-                        Err(error.into())
-                    }
-                }
-            }
-        }
-    }
-
     fn reconnect(&mut self) -> Result<()> {
         info!(
             phase = "reconnect",

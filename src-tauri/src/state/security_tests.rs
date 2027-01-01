@@ -298,6 +298,7 @@ async fn fixture(app: &AppHandle, root: &std::path::Path, case: Case) -> Fixture
         event_buffer: EventBuffer::new(app.clone()),
         is_first_run: true,
         server_runtime: Mutex::new(ServerRuntime::default()),
+        server_operations: Default::default(),
     });
 
     Fixture {
@@ -313,7 +314,6 @@ async fn rotation(app: AppHandle, fixture: &Fixture) {
     assert!(auth::access_token(&app).await.is_err());
     assert_eq!(fixture.api.grants.load(Ordering::SeqCst), 1);
     assert!(auth::access_token(&app).await.is_err());
-    assert!(auth::verify_session(&app).await.is_err());
     assert_eq!(fixture.api.grants.load(Ordering::SeqCst), 1);
     fixture.store.block_writes(false);
     assert_eq!(

@@ -1,10 +1,9 @@
 import { expect, test } from '@playwright/test';
 
-test('a superseded live refresh does not block later metadata updates', async ({ page }) => {
-	await page.clock.install();
-	await page.goto('/tests/dialog/?mode=worker&status=upToDate&wpending=1');
+test('a late answer cannot replace a newer status', async ({ page }) => {
+	await page.goto('/tests/dialog/?status=pending');
 	const remote = page.getByRole('tabpanel', { name: 'Remote server' });
-	await expect(remote.getByText('Server update pending', { exact: true })).toBeVisible();
+	await expect(remote.getByText('Server update available. Preview the changes.')).toBeVisible();
 
 	await page.evaluate(() => {
 		const internals = (window as any).__TAURI_INTERNALS__;
@@ -16,9 +15,10 @@ test('a superseded live refresh does not block later metadata updates', async ({
 			const response = await invoke(command, args, options);
 
 			if (command === 'deploy_server_sync') deployed = true;
-			if (command === 'get_server_sync_status' && deployed && args.request.refresh && !held) {
+			if (command === 'get_server_sync_status' && deployed && !held) {
 				held = true;
 				await new Promise<void>((resolve) => ((window as any).releaseSupersededStatus = resolve));
+				(window as any).supersededStatusAnswered = true;
 			}
 
 			return response;
@@ -31,8 +31,12 @@ test('a superseded live refresh does not block later metadata updates', async ({
 	await remote.getByRole('button', { name: 'Refresh', exact: true }).click();
 	await expect(remote.getByText('Server is up to date')).toBeVisible();
 
-	await page.evaluate(() => (window as any).setWorkerPending('2026-09-23T12:00:00Z'));
-	await page.clock.runFor(60_500);
-	await expect(remote.getByText('Server update pending', { exact: true })).toBeVisible();
+	await page.evaluate(() => (window as any).setPublicationRevision('2026-09-23T00:00:00Z'));
+	await remote.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await expect(remote.getByText('Server update available. Preview the changes.')).toBeVisible();
+
 	await page.evaluate(() => (window as any).releaseSupersededStatus());
+	await page.waitForFunction(() => (window as any).supersededStatusAnswered);
+	await expect(remote.getByText('Server update available. Preview the changes.')).toBeVisible();
+	await expect(remote.getByText('Server is up to date')).toHaveCount(0);
 });

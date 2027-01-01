@@ -14,7 +14,7 @@ const PROFILE_INTERNAL_NAMES: &[&str] = &["profile.json", "mods.yml", "snapshots
 
 /// Remote names managed by Gale inside config directories. They are not
 /// configs and are never treated as managed config files.
-const GALE_INTERNAL_NAMES: &[&str] = &[state::FILE_NAME, state::LEASE_DIR_NAME];
+const GALE_INTERNAL_NAMES: &[&str] = &[state::FILE_NAME];
 
 /// How a profile should be laid out on a dedicated server, derived from the
 /// game's mod loader. This is the single place where mod-loader-specific
@@ -54,9 +54,6 @@ pub struct DeploymentSpec {
     /// Where the deployment state record lives, inside a config directory
     /// so restricted hosts can store it too.
     pub state_path: DeployPathBuf,
-
-    /// Where the lease directory is created to coordinate executors.
-    pub lease_dir: DeployPathBuf,
 
     /// Deploy paths that are never uploaded: generated caches, logs and
     /// package metadata that is only meaningful locally.
@@ -174,7 +171,6 @@ impl DeploymentSpec {
             loader_owned_globs,
             loader_markers,
             state_path: config_dir.join(state::FILE_NAME)?,
-            lease_dir: config_dir.join(state::LEASE_DIR_NAME)?,
             exclude_globs,
         })
     }
@@ -204,9 +200,7 @@ impl DeploymentSpec {
 
     /// Whether `path` is one of Gale's own bookkeeping files.
     pub fn is_gale_internal(&self, path: &DeployPath) -> bool {
-        GALE_INTERNAL_NAMES.contains(&path.file_name())
-            || path.is_within(&self.lease_dir)
-            || self.is_internal(path)
+        GALE_INTERNAL_NAMES.contains(&path.file_name()) || self.is_internal(path)
     }
 
     /// Whether Gale deploys `path`, and may therefore remove it once a

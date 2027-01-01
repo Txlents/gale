@@ -1,16 +1,13 @@
 import * as api from '$lib/api';
 import type { ServerCredentials } from '$lib/api/profile/server';
 import type {
-	LocalWorkerStatus,
 	ProfileServerSettings,
 	RemoteServerSettings,
 	RemoteProtocol,
 	SavedServerCredentials,
-	TransportSettings,
-	WorkerStatus
+	TransportSettings
 } from '$lib/types';
 import games from '$lib/state/game.svelte';
-import serverSync from '$lib/state/serverSync.svelte';
 import { confirm, message, open as openDialog } from '@tauri-apps/plugin-dialog';
 import { m } from '$lib/paraglide/messages';
 import { pushInfoToast } from '$lib/toast';
@@ -44,9 +41,7 @@ export function defaultSettings(): ProfileServerSettings {
 				trustedHostKey: null,
 				trustedCertificate: null
 			},
-			executor: { mode: 'local', workerAddress: '' },
-			hostControl: { provider: 'none', datHostServerId: '', datHostUsername: '' },
-			automation: { autoDeployMods: false, restartPolicy: 'manual' }
+			hostControl: { provider: 'none', datHostServerId: '', datHostUsername: '' }
 		}
 	};
 }
@@ -57,7 +52,6 @@ function emptyCredentials(): ServerCredentials {
 	return {
 		gamePassword: input(),
 		remotePassword: input(),
-		workerToken: input(),
 		datHostPassword: input()
 	};
 }
@@ -88,7 +82,6 @@ export class ServerFormState {
 	form = $state<ProfileServerSettings>(defaultSettings());
 	port = $state('');
 	remotePort = $state(DEFAULT_SFTP_PORT);
-	localWorker = $state<LocalWorkerStatus | null>(null);
 	/// Typed credentials and their remember choices.
 	credentials = $state<ServerCredentials>(emptyCredentials());
 	savedCredentials = $state<SavedServerCredentials | null>(null);
@@ -97,17 +90,7 @@ export class ServerFormState {
 	saving = $state(false);
 	launching = $state(false);
 	testing = $state(false);
-	testingWorker = $state(false);
-	provisioning = $state(false);
-	workerBusy = $state(false);
-	busy = $derived(
-		this.saving ||
-			this.launching ||
-			this.testing ||
-			this.testingWorker ||
-			this.provisioning ||
-			this.workerBusy
-	);
+	busy = $derived(this.saving || this.launching || this.testing);
 
 	/// The last loaded or saved values; `null` until the first load.
 	#baseline = $state.raw<FormBaseline | null>(null);
@@ -121,7 +104,6 @@ export class ServerFormState {
 			remember: {
 				gamePassword: this.credentials.gamePassword.remember,
 				remotePassword: this.credentials.remotePassword.remember,
-				workerToken: this.credentials.workerToken.remember,
 				datHostPassword: this.credentials.datHostPassword.remember
 			}
 		})
@@ -139,10 +121,13 @@ export class ServerFormState {
 	remoteConfigured = $derived.by(() => {
 		const saved = this.#baseline;
 		if (!this.hasSavedSettings || !saved) return false;
-		const remote = saved.form.remote;
-		if (remote.transport.host.trim() === '') return false;
-		return remote.executor.mode !== 'worker' || remote.executor.workerAddress.trim() !== '';
+		return saved.form.remote.transport.host.trim() !== '';
 	});
+
+	/// Whether the saved settings let Gale restart the server.
+	canRestart = $derived(
+		this.hasSavedSettings && this.#baseline?.form.remote.hostControl.provider === 'datHost'
+	);
 
 	/// Whether the remote password/passphrase field should show the
 	/// "saved" marker for the currently selected authentication.
@@ -161,9 +146,8 @@ export class ServerFormState {
 		const seq = ++this.#loadSeq;
 		this.loadingSettings = true;
 		try {
-			const [value, localWorker, credentials] = await Promise.all([
+			const [value, credentials] = await Promise.all([
 				api.profile.server.getSettings(),
-				api.profile.server.getLocalWorkerStatus().catch(() => null),
 				api.profile.server.getSavedCredentials().catch(() => null)
 			]);
 			if (seq !== this.#loadSeq) return;
@@ -176,18 +160,6 @@ export class ServerFormState {
 			this.remotePort = String(
 				transport.port || (transport.protocol === 'sftp' ? DEFAULT_SFTP_PORT : DEFAULT_FTP_PORT)
 			);
-			this.localWorker = localWorker;
-			const executor = this.form.remote.executor;
-			if (localWorker?.ownership === 'incomplete' && executor.mode === 'local') {
-				executor.mode = 'hostedWorker';
-			}
-			// The worker's journal holds the automation state. For the managed
-			// worker, its live report wins over the stored
-			// copy, which only seeds new installs.
-			const liveWorker = executor.mode === 'hostedWorker' ? this.localWorker?.worker : null;
-			const automation = this.form.remote.automation;
-			automation.autoDeployMods = liveWorker?.autoDeployMods ?? automation.autoDeployMods;
-			automation.restartPolicy = liveWorker?.restartPolicy ?? automation.restartPolicy;
 			this.savedCredentials = credentials;
 			this.clearSecrets();
 			this.#commitBaseline();
@@ -213,27 +185,6 @@ export class ServerFormState {
 		}
 	}
 
-	async refreshLocalWorker({ background = false } = {}) {
-		try {
-			const status = await api.profile.server.getLocalWorkerStatus(
-				background ? { quiet: true } : undefined
-			);
-			this.localWorker = status;
-			// An unfinished setup would otherwise be invisible: the profile
-			// still reads 'local' because linking it is the step that
-			// failed. Show the hosted-worker section so Finish setup is
-			// one click away.
-			const executor = this.form.remote.executor;
-			if (status?.ownership === 'incomplete' && executor.mode === 'local') {
-				executor.mode = 'hostedWorker';
-			}
-		} catch {
-			// A background refresh keeps the last known service state.
-			// Only a foreground call reports the worker as unknown.
-			if (!background) this.localWorker = null;
-		}
-	}
-
 	remoteSettings(): RemoteServerSettings {
 		const transport: TransportSettings = this.form.remote.transport;
 		return {
@@ -251,16 +202,11 @@ export class ServerFormState {
 				serverDirectory: transport.serverDirectory.trim(),
 				privateKeyPath: transport.privateKeyPath.trim()
 			},
-			executor: {
-				...this.form.remote.executor,
-				workerAddress: this.form.remote.executor.workerAddress.trim()
-			},
 			hostControl: {
 				...this.form.remote.hostControl,
 				datHostServerId: this.form.remote.hostControl.datHostServerId.trim(),
 				datHostUsername: this.form.remote.hostControl.datHostUsername.trim()
-			},
-			automation: { ...this.form.remote.automation }
+			}
 		};
 	}
 
@@ -365,53 +311,18 @@ export class ServerFormState {
 		}
 	}
 
-	async testWorker() {
-		const current = await this.checkedSettings();
-		if (!current) return;
-		this.testingWorker = true;
-		try {
-			const status = await api.profile.server.testWorkerConnection(
-				current.remote,
-				this.credentials.workerToken.value
-			);
-			await message(
-				m.dedicatedServerDialog_workerConnected({
-					workerId: status.workerId,
-					autoDeployMods: status.autoDeployMods
-						? m.dedicatedServerDialog_workerAutoOn()
-						: m.dedicatedServerDialog_workerAutoOff()
-				}),
-				{ title: m.dedicatedServerDialog_connectionTitle(), kind: 'info' }
-			);
-		} finally {
-			this.testingWorker = false;
-		}
-	}
-
 	async save() {
 		const current = await this.checkedSettings();
 		if (!current) return;
 		this.saving = true;
 		try {
 			await api.profile.server.setSettings(current, $state.snapshot(this.credentials));
-			// Automation may have changed. Re-read the worker's own
-			// state so the pending banner reflects what it will actually do.
-			await this.refreshLocalWorker();
 			this.form = current;
 			this.hasSavedSettings = true;
 			this.clearSecrets();
 			await this.refreshSavedCredentials();
 			this.#commitBaseline();
-			// The navbar poll targets remote+worker setups; a save may have
-			// just created or removed one.
-			void serverSync.reconfigure();
 			pushInfoToast({ message: m.dedicatedServerDialog_saved() });
-		} catch {
-			// The save failed. The backend leaves stored settings
-			// untouched when the worker did not accept the change. Snap
-			// the automation controls back to the worker's actual state.
-			await this.refreshLocalWorker();
-			this.reconcileAutomation();
 		} finally {
 			this.saving = false;
 		}
@@ -429,125 +340,6 @@ export class ServerFormState {
 		this.remotePort = saved.remotePort;
 		for (const key of Object.keys(saved.remember) as (keyof ServerCredentials)[]) {
 			this.credentials[key].remember = saved.remember[key];
-		}
-	}
-
-	/// Reverts the automation controls to the managed worker's live report
-	/// or the last values saved for this profile.
-	reconcileAutomation() {
-		const liveWorker =
-			this.form.remote.executor.mode === 'hostedWorker' ? this.localWorker?.worker : null;
-		const saved = (this.#baseline?.form.remote ?? this.form.remote).automation;
-		this.form.remote.automation = {
-			autoDeployMods: liveWorker?.autoDeployMods ?? saved.autoDeployMods,
-			restartPolicy: liveWorker?.restartPolicy ?? saved.restartPolicy
-		};
-	}
-
-	/// Sets the worker up from the page as it stands, saved or not. Once
-	/// the service is installed, the backend saves these settings in
-	/// hosted-worker mode with the loopback address; the page then mirrors
-	/// that state. A failed setup saves nothing.
-	async provisionWorker(onProvisioned: () => Promise<void>) {
-		const current = await this.checkedSettings();
-		if (!current) return;
-		this.provisioning = true;
-		try {
-			this.localWorker = await api.profile.server.provisionLocalWorker(
-				current,
-				$state.snapshot(this.credentials)
-			);
-			const executor = this.form.remote.executor;
-			if (this.localWorker.address) executor.workerAddress = this.localWorker.address;
-			executor.mode = 'hostedWorker';
-			// A reprovisioned worker keeps its journal. Adopt whatever
-			// automation setting it actually runs.
-			this.reconcileAutomation();
-			// Provisioning saved the page's settings (in hosted-worker mode
-			// with the loopback address), so the saved baseline moves to
-			// what the page now shows.
-			this.hasSavedSettings = true;
-			this.clearSecrets();
-			await this.refreshSavedCredentials();
-			this.#commitBaseline();
-			// Provisioning turned this profile into a hosted-worker remote.
-			void serverSync.reconfigure();
-			// The mounted panel owns its status cache. Reload it from the
-			// installed worker before completing setup.
-			await onProvisioned();
-		} finally {
-			this.provisioning = false;
-		}
-	}
-
-	async controlWorker(action: 'start' | 'stop' | 'restart') {
-		this.workerBusy = true;
-		try {
-			this.localWorker = await api.profile.server.controlLocalWorker(action);
-		} finally {
-			this.workerBusy = false;
-		}
-	}
-
-	async updateWorker() {
-		this.workerBusy = true;
-		try {
-			this.localWorker = await api.profile.server.updateLocalWorker();
-		} finally {
-			this.workerBusy = false;
-		}
-	}
-
-	async uninstallWorker() {
-		const accepted = await confirm(m.dedicatedServerDialog_localWorkerUninstallConfirm(), {
-			title: m.dedicatedServerDialog_localWorkerUninstall(),
-			kind: 'warning'
-		});
-		if (!accepted) return;
-		this.workerBusy = true;
-		try {
-			this.localWorker = await api.profile.server.uninstallLocalWorker();
-			this.form.remote.executor = { mode: 'local', workerAddress: '' };
-			// The backend reverted the profile to Local sync. Patch the
-			// saved baseline the same way so other unsaved edits stay dirty.
-			const saved = this.#baseline;
-			if (saved) {
-				this.#baseline = {
-					...saved,
-					form: {
-						...saved.form,
-						remote: { ...saved.form.remote, executor: { mode: 'local', workerAddress: '' } }
-					}
-				};
-			}
-			void serverSync.reconfigure();
-		} finally {
-			this.workerBusy = false;
-		}
-	}
-
-	/// Use the worker's confirmed setting, not the unsaved checkbox.
-	pendingLabel(worker: WorkerStatus): string {
-		if (!worker.autoDeployMods) return m.dedicatedServerDialog_localWorkerPendingManual();
-		return worker.nextAttemptAt
-			? m.dedicatedServerDialog_localWorkerPendingRetry()
-			: m.dedicatedServerDialog_localWorkerPending();
-	}
-
-	localWorkerStateLabel(state: string | undefined): string {
-		switch (state) {
-			case 'running':
-				return m.dedicatedServerDialog_localWorkerStateRunning();
-			case 'stopped':
-				return m.dedicatedServerDialog_localWorkerStateStopped();
-			case 'startPending':
-				return m.dedicatedServerDialog_localWorkerStateStartPending();
-			case 'stopPending':
-				return m.dedicatedServerDialog_localWorkerStateStopPending();
-			case 'notInstalled':
-				return m.dedicatedServerDialog_localWorkerStateNotInstalled();
-			default:
-				return m.dedicatedServerDialog_localWorkerStateOther();
 		}
 	}
 

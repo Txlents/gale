@@ -210,16 +210,6 @@ impl RemoteOps for SftpConnection {
         Ok(())
     }
 
-    fn claim_dir(&mut self, path: &RemotePath) -> Result<bool> {
-        match self.sftp.mkdir(Path::new(path.as_str()), 0o755) {
-            Ok(()) => Ok(true),
-            Err(error) => match self.sftp.stat(Path::new(path.as_str())) {
-                Ok(stat) if stat.is_dir() => Ok(false),
-                _ => Err(error.into()),
-            },
-        }
-    }
-
     fn reconnect(&mut self) -> Result<()> {
         info!(phase = "reconnect", "replacing remote connection");
         *self = Self::connect(&self.settings, &self.password)?.trusted("reconnecting")?;

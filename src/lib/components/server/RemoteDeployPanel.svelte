@@ -50,15 +50,6 @@
 		{#if sync.noChanges}
 			<InfoBox type="info" class="mt-3">{m.serverSync_noChanges()}</InfoBox>
 		{/if}
-		{#if sync.preview.busy}
-			<InfoBox type="warning" class="mt-3">
-				{#if sync.preview.busy.record}
-					{m.serverSync_leaseHeld({ owner: sync.preview.busy.record.owner })}
-				{:else}
-					{m.serverSync_leaseHeldUnknown()}
-				{/if}
-			</InfoBox>
-		{/if}
 		{#each sync.preview.warnings as warning}
 			<InfoBox type="warning" class="mt-3">{warning}</InfoBox>
 		{/each}
@@ -279,7 +270,7 @@
 		<Select
 			id={`${formId}-restart`}
 			type="single"
-			triggerClass="w-40"
+			triggerClass="w-60"
 			value={sync.restartPolicy}
 			onValueChange={(value) => sync.savePreferences(value as RestartPolicy)}
 			disabled={sync.busy || sync.loadingPreferences || settingsDirty}
@@ -299,30 +290,14 @@
 		>
 			{sync.activeScope === 'configs' ? m.serverSync_previewConfigs() : m.serverSync_preview()}
 		</Button>
-		{#if sync.preview?.busy?.stale}
-			<Button
-				icon="mdi:cloud-upload"
-				loading={sync.deploying}
-				disabled={sync.previewDirty || sync.busy || settingsDirty || noPublication}
-				onclick={() => sync.deploy(true)}
-			>
-				{m.serverSync_takeover()}
-			</Button>
-		{:else}
-			<Button
-				icon="mdi:cloud-upload"
-				loading={sync.deploying}
-				disabled={!sync.preview ||
-					sync.previewDirty ||
-					!!sync.preview.busy ||
-					sync.busy ||
-					settingsDirty ||
-					noPublication}
-				onclick={() => sync.deploy()}
-			>
-				{sync.activeScope === 'configs' ? m.serverSync_deployConfigs() : m.serverSync_deploy()}
-			</Button>
-		{/if}
+		<Button
+			icon="mdi:cloud-upload"
+			loading={sync.deploying}
+			disabled={!sync.preview || sync.previewDirty || sync.busy || settingsDirty || noPublication}
+			onclick={() => sync.deploy()}
+		>
+			{sync.activeScope === 'configs' ? m.serverSync_deployConfigs() : m.serverSync_deploy()}
+		</Button>
 	</div>
 </div>
 

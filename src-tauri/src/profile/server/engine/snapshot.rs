@@ -31,8 +31,7 @@ const MAX_CONFIG_READ: u64 = 1024 * 1024;
 /// Payload scanning and verification are round-trip bound (each LIST/RETR is
 /// several control and data-channel round trips carrying little data), so
 /// helper connections scale throughput almost linearly. Four keeps a Deploy
-/// at six concurrent control connections (session + heartbeat + four
-/// helpers), each still subject to proactive renewal.
+/// at five concurrent control connections (session + four helpers), each still subject to proactive renewal.
 pub(super) const MAX_SNAPSHOT_READERS: usize = 4;
 /// A helper login costs roughly as many round trips as verifying one or two
 /// files; size the pool against the larger of the desired and owned file sets.
@@ -70,7 +69,7 @@ pub(super) fn take_snapshot(
 
         // Payload scanning and verification are round-trip bound, so
         // extra read-only connections run the LIST/RETR work in parallel.
-        // State, lease, and mutation traffic stays on the authoritative
+        // State and mutation traffic stays on the authoritative
         // session connection.
         let requested = (desired.len().max(session.state.files.len()) / FILES_PER_SNAPSHOT_READER)
             .min(MAX_SNAPSHOT_READERS);

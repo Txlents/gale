@@ -10,7 +10,6 @@ use crate::{
         export::{ConfigPath, ModRevision, ProfileManifest, R2Mod},
         server::{
             host::{self, HostStatus},
-            lease::LeaseRecord,
             paths::{DeployPathBuf, RemotePathBuf},
             plan::{ConfigAction, ConfigDecision, FileSource, StagedFile, UploadKind},
             progress::SyncOperation,
@@ -24,12 +23,10 @@ use crate::{
 };
 
 mod benchmarks;
-mod deferred_restart;
+mod restart;
 
 const BASE: &str = "/srv";
 const STATE_REMOTE: &str = "/srv/BepInEx/config/.gale-server-state.json";
-const LEASE_DIR_REMOTE: &str = "/srv/BepInEx/config/.gale-deploy.lock";
-const LEASE_FILE_REMOTE: &str = "/srv/BepInEx/config/.gale-deploy.lock/lease.json";
 const MOD_DLL_REMOTE: &str = "/srv/BepInEx/plugins/Author-ModA/ModA.dll";
 
 fn spec() -> DeploymentSpec {
@@ -178,23 +175,12 @@ fn context() -> PlanContext {
     }
 }
 
-/// The heartbeat would only connect after the 60s interval; deployments
-/// in these tests finish first, so the factory is never exercised.
-fn no_connect() -> Result<Box<dyn RemoteOps>> {
-    eyre::bail!("heartbeat connection not expected in tests");
-}
-
-fn meta() -> OperationMeta {
-    OperationMeta::local("1", OperationKind::Manual)
-}
-
 fn preview(
     session: &mut Session,
     publication: &FetchedPublication,
     desired: &DesiredDeployment,
     selection: &DeploySelection,
     context: &PlanContext,
-    meta: &OperationMeta,
 ) -> Result<Preview> {
     let mut progress = ProgressReporter::silent(SyncOperation::Preview, selection);
     preview_with_progress(
@@ -203,7 +189,6 @@ fn preview(
         desired,
         selection,
         context,
-        meta,
         &mut progress,
     )
 }
@@ -211,26 +196,20 @@ fn preview(
 #[allow(clippy::too_many_arguments)]
 fn deploy(
     session: &mut Session,
-    connect: impl FnMut() -> Result<Box<dyn RemoteOps>> + Send + 'static,
     publication: &FetchedPublication,
     desired: &DesiredDeployment,
     selection: &DeploySelection,
     context: &PlanContext,
-    meta: &OperationMeta,
     expected_plan_hash: Option<&str>,
-    force: bool,
 ) -> Result<Deployment> {
     let mut progress = ProgressReporter::silent(SyncOperation::Deploy, selection);
     deploy_with_progress(
         session,
-        connect,
         publication,
         desired,
         selection,
         context,
-        meta,
         expected_plan_hash,
-        force,
         true,
         &mut progress,
     )
@@ -245,19 +224,6 @@ fn remote_state(remote: &Shared) -> ServerDeploymentState {
             .expect("state file missing"),
     )
     .expect("remote state file is not valid deployment state")
-}
-
-fn plant_live_lease(remote: &mut MemoryRemote) {
-    remote.dirs.insert(LEASE_DIR_REMOTE.to_owned());
-    let record = LeaseRecord {
-        owner: "worker:vps".to_owned(),
-        executor: ExecutorKind::Worker,
-        operation_id: "op-x".to_owned(),
-        acquired_at: Utc::now(),
-        heartbeat_at: Utc::now(),
-        ttl_secs: lease::LEASE_TTL.as_secs(),
-    };
-    remote.put_file(LEASE_FILE_REMOTE, &serde_json::to_vec(&record).unwrap());
 }
 
 #[test]
@@ -319,14 +285,11 @@ fn payload_deploy_uploads_and_commits_state() {
     let mut session = open(memory.clone()).unwrap();
     let deployment = deploy(
         &mut session,
-        no_connect,
         &publication,
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
 
@@ -336,16 +299,10 @@ fn payload_deploy_uploads_and_commits_state() {
     );
     assert_eq!(deployment.summary.uploaded_files, 1);
 
-    let state = finish(
-        &mut session,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    let state = finish(&mut session, deployment, RestartOutcome::NotRequired).unwrap();
 
     // The payload landed, ownership and revision were recorded, the
-    // state file was persisted remotely, and the lease was released.
+    // state file was persisted remotely.
     assert_eq!(
         remote_contents(&memory, MOD_DLL_REMOTE),
         Some(b"dll-bytes".to_vec())
@@ -363,11 +320,9 @@ fn payload_deploy_uploads_and_commits_state() {
     assert!(state.restart_required);
     let record = state.last_operation.unwrap();
     assert_eq!(record.status, OperationStatus::Succeeded);
-    assert_eq!(record.executor, ExecutorKind::Local);
 
     let persisted = remote_state(&memory);
     assert_eq!(persisted.mods_revision, state.mods_revision);
-    assert!(!remote_has_dir(&memory, LEASE_DIR_REMOTE));
 }
 
 #[test]
@@ -380,63 +335,21 @@ fn deploy_rejects_a_stale_plan_hash() {
 
     let result = deploy(
         &mut session,
-        no_connect,
         &publication,
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
         Some("bogus-hash"),
-        false,
     );
 
     assert!(result.is_err());
-    // Nothing was written: no upload, no state, no lease.
-    assert!(!remote_has_dir(&memory, LEASE_DIR_REMOTE));
+    // Nothing was written: no upload, no state.
     assert!(remote_contents(&memory, MOD_DLL_REMOTE).is_none());
     assert!(remote_contents(&memory, STATE_REMOTE).is_none());
 }
 
 #[test]
-fn live_lease_blocks_deploy_and_is_reported_by_preview() {
-    let fixture = mod_fixture();
-    let publication = fixture.publication();
-    let desired = desired_payload();
-    let memory = remote();
-    plant_live_lease(&mut memory.lock().unwrap());
-    let mut session = open(memory.clone()).unwrap();
-
-    let preview = preview(
-        &mut session,
-        &publication,
-        &desired,
-        &selection(true, false),
-        &context(),
-        &meta(),
-    )
-    .unwrap();
-    assert_eq!(preview.busy.unwrap().record.unwrap().owner, "worker:vps");
-
-    let result = deploy(
-        &mut session,
-        no_connect,
-        &publication,
-        &desired,
-        &selection(true, false),
-        &context(),
-        &meta(),
-        None,
-        false,
-    );
-    match result {
-        Err(err) => assert!(err.downcast_ref::<lease::LeaseBusy>().is_some()),
-        Ok(_) => panic!("expected LeaseBusy"),
-    }
-    assert!(remote_contents(&memory, MOD_DLL_REMOTE).is_none());
-}
-
-#[test]
-fn failed_upload_records_failure_and_releases_lease() {
+fn failed_upload_records_the_failure() {
     let fixture = mod_fixture();
     let publication = fixture.publication();
     let desired = desired_payload();
@@ -450,14 +363,11 @@ fn failed_upload_records_failure_and_releases_lease() {
 
     let result = deploy(
         &mut session,
-        no_connect,
         &publication,
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
         None,
-        false,
     );
     assert!(result.is_err());
 
@@ -469,17 +379,14 @@ fn failed_upload_records_failure_and_releases_lease() {
     assert_eq!(record.status, OperationStatus::Failed);
     assert!(persisted.restart_required);
     assert!(persisted.files.is_empty());
-    assert!(!remote_has_dir(&memory, LEASE_DIR_REMOTE));
 }
 
 #[test]
 fn a_failure_that_changed_no_files_does_not_flag_a_restart() {
-    // An operation can fail before it touches the server, e.g. when
-    // the lease cannot be verified. Its failure record must not ask
-    // for a restart the server does not need.
+    // An operation can fail before it touches the server. Its failure
+    // record must not ask for a restart the server does not need.
     let memory = remote();
     let mut session = open(memory.clone()).unwrap();
-    let lease = session.acquire_lease(&meta(), false).unwrap();
     let plan = DeploymentPlan {
         hash: String::new(),
         publication_revision: Utc::now(),
@@ -497,10 +404,9 @@ fn a_failure_that_changed_no_files_does_not_flag_a_restart() {
 
     let _ = abort(
         &mut session,
-        lease,
-        &meta(),
+        Utc::now(),
         &plan,
-        eyre::eyre!("could not verify the deployment lease"),
+        eyre::eyre!("could not remove a file"),
         "deployment failed during the file phase",
     );
 
@@ -545,14 +451,11 @@ fn failed_removal_keeps_ownership_for_retry() {
     let mut session = open(memory.clone()).unwrap();
     let result = deploy(
         &mut session,
-        no_connect,
         &publication,
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .err()
     .expect("failed removal must fail the deployment");
@@ -592,23 +495,14 @@ fn selected_config_is_written_and_applied() {
 
     let deployment = deploy(
         &mut session,
-        no_connect,
         &publication,
         &DesiredDeployment::default(),
         &sel,
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
-    let state = finish(
-        &mut session,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    let state = finish(&mut session, deployment, RestartOutcome::NotRequired).unwrap();
 
     // Selected config applied; the unselected server file is untouched.
     assert_eq!(
@@ -653,7 +547,6 @@ fn deleted_published_config_is_restored_only_by_explicit_selection() {
         &DesiredDeployment::default(),
         &selection(false, true),
         &context(),
-        &meta(),
     )
     .unwrap();
     assert_eq!(
@@ -672,7 +565,6 @@ fn deleted_published_config_is_restored_only_by_explicit_selection() {
         &DesiredDeployment::default(),
         &selected,
         &context(),
-        &meta(),
     )
     .unwrap();
     assert!(still_pending.plan.uploads.is_empty());
@@ -680,23 +572,14 @@ fn deleted_published_config_is_restored_only_by_explicit_selection() {
     decide(&mut selected, path.clone(), ConfigDecision::Restore);
     let deployment = deploy(
         &mut session,
-        no_connect,
         &publication,
         &DesiredDeployment::default(),
         &selected,
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
-    finish(
-        &mut session,
-        deployment,
-        RestartOutcome::AwaitingManual,
-        &meta(),
-    )
-    .unwrap();
+    finish(&mut session, deployment, RestartOutcome::AwaitingManual).unwrap();
     assert_eq!(
         remote_contents(&memory, "/srv/BepInEx/config/mod.cfg"),
         Some(b"published".to_vec())
@@ -735,7 +618,6 @@ fn publication_config_removal_leaves_remote_copy_untouched() {
         &DesiredDeployment::default(),
         &selected,
         &context(),
-        &meta(),
     )
     .unwrap();
     assert!(previewed.plan.config_entries.is_empty());
@@ -744,17 +626,14 @@ fn publication_config_removal_leaves_remote_copy_untouched() {
 
     let deployed = deploy(
         &mut session,
-        no_connect,
         &publication,
         &DesiredDeployment::default(),
         &selected,
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
-    finish(&mut session, deployed, RestartOutcome::NotRequired, &meta()).unwrap();
+    finish(&mut session, deployed, RestartOutcome::NotRequired).unwrap();
     assert_eq!(
         remote_contents(&memory, "/srv/BepInEx/config/server-only.cfg"),
         Some(b"server-customized".to_vec())
@@ -798,23 +677,14 @@ fn out_of_scope_published_text_does_not_write_or_recreate_config_records() {
     decide(&mut selected, ordinary.clone(), ConfigDecision::Apply);
     let deployment = deploy(
         &mut session,
-        no_connect,
         &publication,
         &DesiredDeployment::default(),
         &selected,
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
-    finish(
-        &mut session,
-        deployment,
-        RestartOutcome::AwaitingManual,
-        &meta(),
-    )
-    .unwrap();
+    finish(&mut session, deployment, RestartOutcome::AwaitingManual).unwrap();
     assert_eq!(
         remote_contents(&memory, "/srv/BepInEx/config/mod.cfg"),
         Some(b"publication".to_vec())
@@ -850,23 +720,14 @@ fn modified_unselected_config_stays_pending_and_untouched() {
 
     let deployment = deploy(
         &mut session,
-        no_connect,
         &publication,
         &DesiredDeployment::default(),
         &selection(false, true),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
-    let state = finish(
-        &mut session,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    let state = finish(&mut session, deployment, RestartOutcome::NotRequired).unwrap();
 
     assert_eq!(
         remote_contents(&memory, "/srv/BepInEx/config/mod.cfg"),
@@ -897,23 +758,14 @@ fn declined_config_is_recorded_without_a_write_or_restart() {
     decide(&mut sel, path.clone(), ConfigDecision::Decline);
     let deployment = deploy(
         &mut session,
-        no_connect,
         &publication,
         &DesiredDeployment::default(),
         &sel,
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
-    let state = finish(
-        &mut session,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    let state = finish(&mut session, deployment, RestartOutcome::NotRequired).unwrap();
 
     assert_eq!(
         remote_contents(&memory, "/srv/BepInEx/config/mod.cfg"),
@@ -959,7 +811,6 @@ fn mods_only_never_reads_writes_or_records_configs() {
         &desired_payload(),
         &selection(true, false),
         &context(),
-        &meta(),
     )
     .unwrap();
     assert!(preview.plan.config_entries.is_empty());
@@ -973,23 +824,14 @@ fn mods_only_never_reads_writes_or_records_configs() {
 
     let deployment = deploy(
         &mut session,
-        no_connect,
         &publication,
         &desired_payload(),
         &selection(true, false),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
-    let state = finish(
-        &mut session,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    let state = finish(&mut session, deployment, RestartOutcome::NotRequired).unwrap();
 
     // Nothing read, nothing written, nothing recorded.
     assert_eq!(
@@ -1013,23 +855,14 @@ fn deploy_to_memory(
     let mut session = open(memory.clone()).unwrap();
     let deployment = deploy(
         &mut session,
-        no_connect,
         publication,
         desired,
         &selection(true, false),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
-    finish(
-        &mut session,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    finish(&mut session, deployment, RestartOutcome::NotRequired).unwrap();
 }
 
 /// The pooled snapshot must match the serial plan with bounded helpers.
@@ -1049,7 +882,6 @@ fn memory_readers_match_the_serial_snapshot() {
             &desired,
             &selection(true, false),
             &context(),
-            &meta(),
         )
         .unwrap()
     };
@@ -1064,7 +896,6 @@ fn memory_readers_match_the_serial_snapshot() {
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
     )
     .unwrap();
     assert_eq!(pooled.plan.hash, serial.plan.hash);
@@ -1094,7 +925,6 @@ fn memory_reader_connect_failure_falls_back_to_serial() {
             &desired,
             &selection(true, false),
             &context(),
-            &meta(),
         )
         .unwrap()
     };
@@ -1111,7 +941,6 @@ fn memory_reader_connect_failure_falls_back_to_serial() {
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
     )
     .unwrap();
     assert_eq!(fallback.plan.hash, serial.plan.hash);
@@ -1154,7 +983,6 @@ fn mods_only_preview_with_readers_never_reads_configs() {
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
     )
     .unwrap();
     assert!(
@@ -1193,7 +1021,6 @@ fn config_preview_reads_the_remote_configs_it_evaluates() {
             &desired_payload(),
             &selection(false, true),
             &context(),
-            &meta(),
         )
         .is_err(),
         "an explicit config preview must read the configs it evaluates"
@@ -1239,26 +1066,17 @@ fn removal_is_bounded_to_owned_files_and_strays_survive() {
     let mut session = open(memory.clone()).unwrap();
     let deployment = deploy(
         &mut session,
-        no_connect,
         &publication,
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
     // The never-owned server-only plugin is reported as unmanaged.
     let unmanaged = deployment.plan.unmanaged.clone();
 
-    let state = finish(
-        &mut session,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    let state = finish(&mut session, deployment, RestartOutcome::NotRequired).unwrap();
 
     // The obsolete Gale-owned plugin was removed; the never-owned
     // server-only plugin survived.
@@ -1293,23 +1111,14 @@ fn same_size_remote_edit_of_owned_payload_is_repaired() {
     // First deployment lands ModA.
     let deployment = deploy(
         &mut session,
-        no_connect,
         &publication,
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
-    finish(
-        &mut session,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    finish(&mut session, deployment, RestartOutcome::NotRequired).unwrap();
 
     // The remote file is then edited to different bytes of the same
     // length. A size comparison alone cannot see the change.
@@ -1321,26 +1130,17 @@ fn same_size_remote_edit_of_owned_payload_is_repaired() {
     let mut session = open(memory.clone()).unwrap();
     let deployment = deploy(
         &mut session,
-        no_connect,
         &publication,
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
 
     // Content hashing detected the divergence and re-uploaded.
     assert_eq!(deployment.summary.uploaded_files, 1);
-    let state = finish(
-        &mut session,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    let state = finish(&mut session, deployment, RestartOutcome::NotRequired).unwrap();
     assert_eq!(
         remote_contents(&memory, MOD_DLL_REMOTE),
         Some(b"dll-bytes".to_vec())
@@ -1376,7 +1176,6 @@ fn deploy_rejects_approval_when_remote_config_changed() {
         &DesiredDeployment::default(),
         &sel,
         &context(),
-        &meta(),
     )
     .unwrap();
     let approved = preview.plan.hash;
@@ -1390,14 +1189,11 @@ fn deploy_rejects_approval_when_remote_config_changed() {
 
     let result = deploy(
         &mut session,
-        no_connect,
         &publication,
         &DesiredDeployment::default(),
         &sel,
         &context(),
-        &meta(),
         Some(&approved),
-        false,
     );
     match result {
         Err(err) => assert!(err.to_string().contains("preview")),
@@ -1423,7 +1219,6 @@ fn deploy_rejects_a_changed_restart_policy() {
         &desired,
         &selection(true, false),
         &context(),
-        &meta(),
     )
     .unwrap();
 
@@ -1433,67 +1228,17 @@ fn deploy_rejects_a_changed_restart_policy() {
     changed.restart_policy = RestartPolicy::Immediate;
     let result = deploy(
         &mut session,
-        no_connect,
         &publication,
         &desired,
         &selection(true, false),
         &changed,
-        &meta(),
         Some(&preview.plan.hash),
-        false,
     );
     match result {
         Err(err) => assert!(err.to_string().contains("preview")),
         Ok(_) => panic!("a restart-policy change must invalidate the approval"),
     }
     assert!(remote_contents(&memory, MOD_DLL_REMOTE).is_none());
-}
-
-#[test]
-fn set_config_policy_is_serialized_under_the_lease() {
-    let memory = remote();
-    let mut session = open(memory.clone()).unwrap();
-    let path = config_path("BepInEx/config/mod.cfg");
-    let hash = ContentHash::from_hash(blake3::hash(b"v1"));
-
-    // While another executor holds the lease, the policy write is busy.
-    plant_live_lease(&mut memory.lock().unwrap());
-    let blocked = set_config_policy(
-        &mut session,
-        &path,
-        ConfigUpdatePolicy::AlwaysKeep,
-        Some(&hash),
-        &meta(),
-    );
-    match blocked {
-        Err(err) => assert!(err.downcast_ref::<lease::LeaseBusy>().is_some()),
-        Ok(()) => panic!("a policy update must not bypass the deployment lease"),
-    }
-
-    // Once the lease frees up, the policy write goes through. The
-    // record file is deleted first because a directory can't be
-    // removed while it still holds the file.
-    memory
-        .lock()
-        .unwrap()
-        .delete_file(&RemotePathBuf::new(LEASE_FILE_REMOTE).unwrap())
-        .unwrap();
-    memory
-        .lock()
-        .unwrap()
-        .delete_dir(&RemotePathBuf::new(LEASE_DIR_REMOTE).unwrap())
-        .unwrap();
-    set_config_policy(
-        &mut session,
-        &path,
-        ConfigUpdatePolicy::AlwaysKeep,
-        Some(&hash),
-        &meta(),
-    )
-    .unwrap();
-    let record = remote_state(&memory).config[&path].clone();
-    assert_eq!(record.policy, ConfigUpdatePolicy::AlwaysKeep);
-    assert_eq!(record.policy_set_at, Some(hash));
 }
 
 #[test]
@@ -1529,14 +1274,11 @@ fn failed_config_write_marks_the_operation_partial() {
 
     let deployment = deploy(
         &mut session,
-        no_connect,
         &publication,
         &DesiredDeployment::default(),
         &sel,
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
     assert_eq!(
@@ -1544,13 +1286,7 @@ fn failed_config_write_marks_the_operation_partial() {
         vec![config_path("BepInEx/config/two.cfg")]
     );
 
-    let state = finish(
-        &mut session,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    let state = finish(&mut session, deployment, RestartOutcome::NotRequired).unwrap();
 
     // One config was written and recorded as applied. The other stays
     // retryable, and the operation is Partial, not Succeeded.
@@ -1573,7 +1309,7 @@ fn failed_config_write_marks_the_operation_partial() {
 }
 
 #[test]
-fn external_restart_requires_explicit_acknowledgment_under_the_lease() {
+fn external_restart_requires_explicit_acknowledgment() {
     let memory = remote();
     let state = ServerDeploymentState {
         version: state::VERSION,
@@ -1587,36 +1323,27 @@ fn external_restart_requires_explicit_acknowledgment_under_the_lease() {
     let mut session = open(memory.clone()).unwrap();
     assert!(session.state.restart_required);
 
-    let acknowledged = acknowledge_external_restart(&mut session, &meta()).unwrap();
+    acknowledge_external_restart(&mut session).unwrap();
+    let acknowledged = remote_state(&memory);
     assert!(!acknowledged.restart_required);
     assert_eq!(acknowledged.operation_seq, 1);
     let record = acknowledged.last_operation.unwrap();
     assert_eq!(record.restart, RestartOutcome::Restarted);
-    assert!(!remote_has_dir(&memory, LEASE_DIR_REMOTE));
     assert!(!open(memory.clone()).unwrap().state.restart_required);
-    assert!(acknowledge_external_restart(&mut session, &meta()).is_err());
+    assert!(acknowledge_external_restart(&mut session).is_err());
 
     // A later no-change deployment cannot resurrect the old reminder.
     let fixture = mod_fixture();
     let deployment = deploy(
         &mut session,
-        no_connect,
         &fixture.publication(),
         &DesiredDeployment::default(),
         &selection(false, false),
         &context(),
-        &meta(),
         None,
-        false,
     )
     .unwrap();
-    let state = finish(
-        &mut session,
-        deployment,
-        RestartOutcome::NotRequired,
-        &meta(),
-    )
-    .unwrap();
+    let state = finish(&mut session, deployment, RestartOutcome::NotRequired).unwrap();
     assert!(!state.restart_required);
 }
 
@@ -1634,17 +1361,14 @@ fn only_a_confirmed_gale_restart_clears_an_outstanding_restart() {
         let mut session = open(memory.clone()).unwrap();
         let deployment = deploy(
             &mut session,
-            no_connect,
             &fixture.publication(),
             &desired_payload(),
             &selection(true, false),
             &context(),
-            &meta(),
             None,
-            false,
         )
         .unwrap();
-        let state = finish(&mut session, deployment, outcome, &meta()).unwrap();
+        let state = finish(&mut session, deployment, outcome).unwrap();
         assert_eq!(state.restart_required, required, "{outcome:?}");
         let persisted = open(memory).unwrap().state;
         assert_eq!(
@@ -1653,40 +1377,6 @@ fn only_a_confirmed_gale_restart_clears_an_outstanding_restart() {
         );
         assert_eq!(persisted.last_operation.unwrap().restart, outcome);
     }
-}
-
-#[test]
-fn deploy_does_not_confuse_a_dead_transport_with_a_takeover() {
-    // The transport dies after the session opens. Whatever fails
-    // first must report the transport problem, not a phantom
-    // competing executor. It must leave payload files untouched.
-    let fixture = mod_fixture();
-    let publication = fixture.publication();
-    let desired = desired_payload();
-    let memory = remote();
-    let mut session = open(memory.clone()).unwrap();
-    memory.lock().unwrap().connection_dead = true;
-
-    let err = deploy(
-        &mut session,
-        no_connect,
-        &publication,
-        &desired,
-        &selection(true, false),
-        &context(),
-        &meta(),
-        None,
-        false,
-    )
-    .err()
-    .expect("a dead transport must fail the deployment");
-
-    let chain = format!("{err:#}");
-    assert!(
-        !chain.contains("taken over"),
-        "a transport failure must not blame another executor: {chain}"
-    );
-    assert!(remote_contents(&memory, MOD_DLL_REMOTE).is_none());
 }
 
 mod ftp;
@@ -1752,7 +1442,6 @@ fn preview_reports_multifile_hashing_and_config_reads_after_a_reconnect() {
         &desired,
         &selection(true, true),
         &context(),
-        &meta(),
         &mut progress,
     );
     assert!(result.is_ok(), "{result:?}");
@@ -1832,7 +1521,6 @@ fn failed_preview_keeps_the_hashing_phase_and_last_path() {
             &desired,
             &selection(true, false),
             &context(),
-            &meta(),
             &mut progress,
         )
         .is_err()
@@ -1888,7 +1576,6 @@ async fn deploy_reports_revalidation_mutations_bytes_and_completion() {
         &desired,
         &selected,
         &context(),
-        &meta(),
     )
     .unwrap();
     let mut session = open(memory.clone()).unwrap();
@@ -1900,17 +1587,13 @@ async fn deploy_reports_revalidation_mutations_bytes_and_completion() {
         &selected,
         move |snapshot| sink.lock().unwrap().push(snapshot),
     );
-    let operation = meta();
     let deployment = deploy_with_progress(
         &mut session,
-        no_connect,
         &fixture.publication(),
         &desired,
         &selected,
         &context(),
-        &operation,
         Some(&approved.plan.hash),
-        false,
         false,
         &mut progress,
     )
@@ -1921,7 +1604,6 @@ async fn deploy_reports_revalidation_mutations_bytes_and_completion() {
         deployment,
         host.as_ref(),
         RestartPolicy::Manual,
-        operation,
         &mut progress,
     )
     .await
@@ -1939,9 +1621,8 @@ async fn deploy_reports_revalidation_mutations_bytes_and_completion() {
     assert!(position(SyncPhase::RemovingFiles) < position(SyncPhase::UploadingPayload));
     assert!(position(SyncPhase::UploadingPayload) < position(SyncPhase::ApplyingRestart));
     assert!(position(SyncPhase::WritingConfigs) < position(SyncPhase::ApplyingRestart));
-    assert!(position(SyncPhase::ApplyingRestart) < position(SyncPhase::ReleasingLease));
     // No restart can follow under Manual policy, so state is persisted once,
-    // at release, rather than in a checkpoint.
+    // at the end, rather than in a checkpoint.
     assert!(
         events
             .iter()
@@ -2183,22 +1864,17 @@ async fn a_failed_restart_reports_its_reason_in_the_deployment_warnings() {
             &desired,
             &selected,
             &context(),
-            &meta(),
         )
         .unwrap();
         let mut session = open(memory).unwrap();
         let mut progress = ProgressReporter::silent(SyncOperation::Deploy, &selected);
-        let operation = meta();
         let deployment = deploy_with_progress(
             &mut session,
-            no_connect,
             &fixture.publication(),
             &desired,
             &selected,
             &context(),
-            &operation,
             Some(&approved.plan.hash),
-            false,
             host.can_restart(),
             &mut progress,
         )
@@ -2209,7 +1885,6 @@ async fn a_failed_restart_reports_its_reason_in_the_deployment_warnings() {
             deployment,
             &host,
             RestartPolicy::Immediate,
-            operation,
             &mut progress,
         )
         .await
@@ -2228,10 +1903,6 @@ async fn a_failed_restart_reports_its_reason_in_the_deployment_warnings() {
 }
 
 // --- remote accessors through the shared handle ---
-
-fn remote_has_dir(remote: &Shared, path: &str) -> bool {
-    remote.lock().unwrap().dirs.contains(path)
-}
 
 fn remote_contents(remote: &Shared, path: &str) -> Option<Vec<u8>> {
     remote.lock().unwrap().files.get(path).cloned()

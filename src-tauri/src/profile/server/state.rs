@@ -15,8 +15,6 @@ use crate::profile::{
 };
 
 pub const FILE_NAME: &str = ".gale-server-state.json";
-pub const LEASE_DIR_NAME: &str = ".gale-deploy.lock";
-pub const LEASE_FILE_NAME: &str = "lease.json";
 pub const VERSION: u32 = 2;
 /// Upper bound for the remote state file. Reads are refused past it so a
 /// corrupt or hostile file cannot cause an unbounded download.
@@ -28,22 +26,6 @@ pub(crate) const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
 pub struct OwnedFile {
     pub hash: ContentHash,
     pub size: u64,
-}
-
-/// Which executor ran an operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ExecutorKind {
-    Local,
-    Worker,
-}
-
-/// How an operation was triggered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum OperationKind {
-    Manual,
-    Automatic,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,9 +76,10 @@ pub struct OperationSummary {
 #[serde(rename_all = "camelCase")]
 pub struct OperationRecord {
     pub id: String,
-    pub executor: ExecutorKind,
-    pub kind: OperationKind,
-    pub worker_id: Option<String>,
+    /// Gale 1.26 and older can't read a state file without `executor` and
+    /// `kind`. Nothing else uses them.
+    pub(super) executor: String,
+    pub(super) kind: String,
     /// Publication timestamp (`updatedAt`) this operation applied.
     pub publication_revision: Option<DateTime<Utc>>,
     /// The published mod revision the operation targeted.
@@ -109,14 +92,35 @@ pub struct OperationRecord {
     pub finished_at: DateTime<Utc>,
 }
 
+impl OperationRecord {
+    /// An operation finishing now, before operation-specific fields.
+    pub fn finished(
+        started_at: DateTime<Utc>,
+        status: OperationStatus,
+        restart: RestartOutcome,
+    ) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            executor: "local".to_owned(),
+            kind: "manual".to_owned(),
+            publication_revision: None,
+            mods_revision: None,
+            status,
+            summary: OperationSummary::default(),
+            restart,
+            error: None,
+            started_at,
+            finished_at: Utc::now(),
+        }
+    }
+}
+
 /// The authoritative record of what a dedicated server's managed content
 /// looks like, stored on the server itself at [`FILE_NAME`].
 ///
-/// Both executors (Local mode and workers) read and update this single
-/// record, so switching modes never loses synchronization history. It is
-/// deliberately not a single timestamp: mod and per-file config revisions
-/// are tracked independently, as are declined decisions, ownership of
-/// deployed payload files, and recent operation results.
+/// It is deliberately not a single timestamp: mod and per-file config
+/// revisions are tracked independently, as are declined decisions, ownership
+/// of deployed payload files, and recent operation results.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerDeploymentState {
@@ -434,22 +438,29 @@ mod tests {
         assert_eq!(state.config[&path].declined, None);
     }
 
+    /// Going back to 1.26 must not lock the user out of their server.
+    #[test]
+    fn operation_records_keep_the_fields_older_versions_require() {
+        let record = OperationRecord::finished(
+            Utc::now(),
+            OperationStatus::Succeeded,
+            RestartOutcome::NotRequired,
+        );
+        let value = serde_json::to_value(record).unwrap();
+        assert_eq!(value["executor"], "local");
+        assert_eq!(value["kind"], "manual");
+    }
+
     #[test]
     fn operation_record_replaces_previous_and_advances_sequence() {
         let mut state = ServerDeploymentState::default();
         let record = |id: &str| OperationRecord {
             id: id.to_owned(),
-            executor: ExecutorKind::Local,
-            kind: OperationKind::Manual,
-            worker_id: None,
-            publication_revision: None,
-            mods_revision: None,
-            status: OperationStatus::Succeeded,
-            summary: OperationSummary::default(),
-            restart: RestartOutcome::NotRequired,
-            error: None,
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            ..OperationRecord::finished(
+                Utc::now(),
+                OperationStatus::Succeeded,
+                RestartOutcome::NotRequired,
+            )
         };
 
         for i in 0..13 {

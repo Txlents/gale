@@ -34,7 +34,7 @@ try {
     if ($Binary) {
         $executable = (Resolve-Path -LiteralPath $Binary).Path
     } else {
-        $buildOutput = Invoke-Native { cargo test --manifest-path (Join-Path $repo 'src-tauri/Cargo.toml') --release --locked --features worker --lib --no-run --message-format=json }
+        $buildOutput = Invoke-Native { cargo test --manifest-path (Join-Path $repo 'src-tauri/Cargo.toml') --release --locked --lib --no-run --message-format=json }
         $buildOutput | Set-Content -LiteralPath (Join-Path $OutputDirectory "$Label-build.log")
         if ($LASTEXITCODE -ne 0) { throw "Benchmark build failed; see $Label-build.log" }
         $artifacts = @($buildOutput | ForEach-Object {

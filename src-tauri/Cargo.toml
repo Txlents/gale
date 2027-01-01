@@ -13,16 +13,6 @@ rust-version = "1.91"
 name = "gale"
 path = "src/main.rs"
 
-[[bin]]
-name = "gale-worker"
-path = "src/bin/gale_worker.rs"
-required-features = ["worker"]
-
-[[bin]]
-name = "gale-worker-tray"
-path = "src/bin/gale_worker_tray.rs"
-required-features = ["worker"]
-
 [build-dependencies]
 chrono = "0.4"
 tauri-build = { version = "2", features = [] }
@@ -111,7 +101,6 @@ cacache = { version = "13.1", default-features = false, features = [
     "tokio-runtime",
     "mmap",
 ] }
-axum = { version = "0.8", optional = true }
 
 [target.'cfg(target_os="windows")'.dependencies]
 windows = { version = "0.62", features = [
@@ -124,16 +113,14 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows-service = "0.8"
-sha1 = "0.10"
 winreg = "0.52"
-tray-icon = "0.23"
 
 [target.'cfg(target_os="linux")'.dependencies]
 webkit2gtk = "2.0.1"
 ashpd = { version = "0.13", features = ["settings"] }
 
 [dev-dependencies]
+axum = "0.8"
 # Certificate fixtures for the FTPS verifier tests.
 rcgen = "0.13"
 tokio = { version = "1", features = ["test-util"] }
@@ -141,7 +128,6 @@ tokio-websockets = { version = "0.13", features = ["server"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
-worker = ["dep:axum"]
 
 [profile.release]
 opt-level = "z"

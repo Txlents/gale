@@ -160,9 +160,8 @@ impl HostControl for DatHostControl {
 
 /// Builds a host controller from settings and credentials.
 ///
-/// Credentials come from the caller. The desktop passes keyring secrets,
-/// the worker passes config secrets. A `None` password gives
-/// [`NoHostControl`], which is a supported configuration, not an error.
+/// A `None` password gives [`NoHostControl`], which is a supported
+/// configuration, not an error.
 pub fn from_settings(settings: &HostSettings, password: Option<&str>) -> Box<dyn HostControl> {
     match settings.provider {
         HostProvider::None => Box::new(NoHostControl),
@@ -186,7 +185,7 @@ pub fn from_settings(settings: &HostSettings, password: Option<&str>) -> Box<dyn
     }
 }
 
-#[cfg(all(test, feature = "worker"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::profile::server::{
