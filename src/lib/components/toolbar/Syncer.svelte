@@ -23,6 +23,8 @@
 	import { m } from '$lib/paraglide/messages';
 	import config from '$lib/state/config.svelte';
 	import { PersistedState } from '$lib/state/persisted-state.svelte';
+	import Checkbox from '../ui/Checkbox.svelte';
+	import Info from '../ui/Info.svelte';
 
 	type State = 'off' | 'synced' | 'outdated' | 'missing';
 
@@ -212,6 +214,12 @@
 		}
 	}
 
+	async function setPreserveExtras(preserveExtras: boolean) {
+		const profileId = profiles.active?.id;
+		if (profileId === undefined) return;
+		await wrapApiCall(() => api.profile.sync.setPreserveExtras(preserveExtras, profileId));
+	}
+
 	async function disconnect() {
 		// capture before the confirmation dialog so the operation stays pinned
 		// to the profile that was active when it was clicked
@@ -374,6 +382,21 @@
 			<p class="text-primary-600 dark:text-primary-300 mt-2 text-sm">
 				{m.syncer_modsOnlyHint()}
 			</p>
+		{/if}
+
+		{#if !isOwner && syncState !== 'missing'}
+			<div class="mt-3 flex items-center">
+				<Checkbox
+					id="sync-preserve-extras"
+					checked={syncInfo.preserveExtras}
+					disabled={loading}
+					onCheckedChange={setPreserveExtras}
+				/>
+				<label class="text-primary-700 dark:text-primary-300 ml-3" for="sync-preserve-extras"
+					>{m.syncer_keepOwnMods_title()}</label
+				>
+				<Info>{m.syncer_keepOwnMods_content()}</Info>
+			</div>
 		{/if}
 
 		{#if reviewState.policies.length > 0}

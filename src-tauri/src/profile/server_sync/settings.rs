@@ -91,13 +91,14 @@ pub struct TransportSettings {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(from = "RemoteSettingsRepr", rename_all = "camelCase")]
 pub struct RemoteServerSettings {
+    #[serde(flatten)]
     pub transport: TransportSettings,
     /// Hosting provider used for restarts and player-presence checks.
     pub host_control: HostSettings,
 }
 
-/// Every shape `RemoteServerSettings` has been stored in. Settings saved
-/// before the fields were grouped are flat.
+/// Every shape `RemoteServerSettings` has been stored in. Up to 1.26.2 the
+/// transport was a group of its own.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct RemoteSettingsRepr {
@@ -251,7 +252,7 @@ mod tests {
         };
 
         let value = serde_json::to_value(&settings).unwrap();
-        assert_eq!(value["transport"]["protocol"], "ftps");
+        assert_eq!(value["protocol"], "ftps");
 
         let parsed: RemoteServerSettings = serde_json::from_value(value).unwrap();
         assert_eq!(parsed.transport.protocol, RemoteProtocol::Ftps);

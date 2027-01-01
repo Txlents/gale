@@ -4,8 +4,7 @@ import type {
 	ProfileServerSettings,
 	RemoteServerSettings,
 	RemoteProtocol,
-	SavedServerCredentials,
-	TransportSettings
+	SavedServerCredentials
 } from '$lib/types';
 import games from '$lib/state/game.svelte';
 import profiles from '$lib/state/profile.svelte';
@@ -24,24 +23,27 @@ export function defaultSettings(): ProfileServerSettings {
 	const game = games.active;
 	return {
 		location: 'local',
-		serverName: game ? `${game.name} Server` : 'Dedicated Server',
-		world: game?.slug === 'valheim' ? 'Dedicated' : '',
-		port: game?.dedicatedServer?.defaultPort || FALLBACK_SERVER_PORT,
-		publicServer: true,
-		crossplay: false,
-		extraArgs: '',
-		remote: {
-			transport: {
-				protocol: 'sftp',
-				host: '',
-				port: Number(DEFAULT_SFTP_PORT),
-				username: '',
-				serverDirectory: '/',
-				authentication: 'password',
-				privateKeyPath: '',
-				trustedHostKey: null,
-				trustedCertificate: null
+		local: {
+			game: {
+				type: 'valheim',
+				serverName: game ? `${game.name} Server` : 'Dedicated Server',
+				world: 'Dedicated',
+				port: game?.dedicatedServer?.defaultPort || FALLBACK_SERVER_PORT,
+				publicServer: true,
+				crossplay: false
 			},
+			extraArgs: ''
+		},
+		remote: {
+			protocol: 'sftp',
+			host: '',
+			port: Number(DEFAULT_SFTP_PORT),
+			username: '',
+			serverDirectory: '/',
+			authentication: 'password',
+			privateKeyPath: '',
+			trustedHostKey: null,
+			trustedCertificate: null,
 			hostControl: { provider: 'none', datHostServerId: '', datHostUsername: '' }
 		}
 	};
@@ -130,7 +132,7 @@ export class ServerFormState {
 	remoteConfigured = $derived.by(() => {
 		const saved = this.#baseline;
 		if (!this.hasSavedSettings || !saved) return false;
-		return saved.form.remote.transport.host.trim() !== '';
+		return saved.form.remote.host.trim() !== '';
 	});
 
 	/// Whether the saved settings let Gale restart the server.
@@ -143,7 +145,7 @@ export class ServerFormState {
 	remoteCredentialSaved = $derived.by(() => {
 		const saved = this.savedCredentials;
 		if (!saved) return false;
-		const remote = this.form.remote.transport;
+		const remote = this.form.remote;
 		if (remote.protocol === 'sftp') {
 			if (remote.authentication === 'agent') return false;
 			return remote.authentication === 'password' ? saved.sftpPassword : saved.sshKeyPassphrase;
@@ -160,11 +162,13 @@ export class ServerFormState {
 			this.hasSavedSettings = value !== null;
 			this.form = value ?? defaultSettings();
 			this.port = String(
-				this.form.port || games.active?.dedicatedServer?.defaultPort || FALLBACK_SERVER_PORT
+				this.form.local.game.port ||
+					games.active?.dedicatedServer?.defaultPort ||
+					FALLBACK_SERVER_PORT
 			);
-			const transport = this.form.remote.transport;
+			const remote = this.form.remote;
 			this.remotePort = String(
-				transport.port || (transport.protocol === 'sftp' ? DEFAULT_SFTP_PORT : DEFAULT_FTP_PORT)
+				remote.port || (remote.protocol === 'sftp' ? DEFAULT_SFTP_PORT : DEFAULT_FTP_PORT)
 			);
 			this.savedCredentials = credentials;
 			this.clearSecrets();
@@ -192,41 +196,38 @@ export class ServerFormState {
 	}
 
 	remoteSettings(): RemoteServerSettings {
-		const transport: TransportSettings = this.form.remote.transport;
+		const remote = this.form.remote;
 		return {
-			...this.form.remote,
-			transport: {
-				...transport,
-				host: transport.host.trim(),
-				port: parsePort(
-					this.remotePort,
-					transport.protocol === 'sftp'
-						? m.dedicatedServerDialog_sshPort()
-						: m.dedicatedServerDialog_ftpPort()
-				),
-				username: transport.username.trim(),
-				serverDirectory: transport.serverDirectory.trim(),
-				privateKeyPath: transport.privateKeyPath.trim()
-			},
+			...remote,
+			host: remote.host.trim(),
+			port: parsePort(
+				this.remotePort,
+				remote.protocol === 'sftp'
+					? m.dedicatedServerDialog_sshPort()
+					: m.dedicatedServerDialog_ftpPort()
+			),
+			username: remote.username.trim(),
+			serverDirectory: remote.serverDirectory.trim(),
+			privateKeyPath: remote.privateKeyPath.trim(),
 			hostControl: {
-				...this.form.remote.hostControl,
-				datHostServerId: this.form.remote.hostControl.datHostServerId.trim(),
-				datHostUsername: this.form.remote.hostControl.datHostUsername.trim()
+				...remote.hostControl,
+				datHostServerId: remote.hostControl.datHostServerId.trim(),
+				datHostUsername: remote.hostControl.datHostUsername.trim()
 			}
 		};
 	}
 
 	changeRemoteProtocol(value: RemoteProtocol) {
-		const transport = this.form.remote.transport;
+		const remote = this.form.remote;
 		if (
-			(transport.protocol === 'sftp' && this.remotePort === DEFAULT_SFTP_PORT) ||
-			(transport.protocol !== 'sftp' && this.remotePort === DEFAULT_FTP_PORT)
+			(remote.protocol === 'sftp' && this.remotePort === DEFAULT_SFTP_PORT) ||
+			(remote.protocol !== 'sftp' && this.remotePort === DEFAULT_FTP_PORT)
 		) {
 			this.remotePort = value === 'sftp' ? DEFAULT_SFTP_PORT : DEFAULT_FTP_PORT;
 		}
-		transport.protocol = value;
-		transport.trustedHostKey = null;
-		transport.trustedCertificate = null;
+		remote.protocol = value;
+		remote.trustedHostKey = null;
+		remote.trustedCertificate = null;
 	}
 
 	async choosePrivateKey() {
@@ -235,16 +236,21 @@ export class ServerFormState {
 			directory: false,
 			multiple: false
 		});
-		if (typeof selected === 'string') this.form.remote.transport.privateKeyPath = selected;
+		if (typeof selected === 'string') this.form.remote.privateKeyPath = selected;
 	}
 
 	settings(): ProfileServerSettings {
 		return {
 			...this.form,
-			serverName: this.form.serverName.trim(),
-			world: this.form.world.trim(),
-			port: parsePort(this.port, m.dedicatedServerDialog_serverPort()),
-			extraArgs: this.form.extraArgs.trim(),
+			local: {
+				game: {
+					...this.form.local.game,
+					serverName: this.form.local.game.serverName.trim(),
+					world: this.form.local.game.world.trim(),
+					port: parsePort(this.port, m.dedicatedServerDialog_serverPort())
+				},
+				extraArgs: this.form.local.extraArgs.trim()
+			},
 			remote: this.remoteSettings()
 		};
 	}
@@ -263,14 +269,14 @@ export class ServerFormState {
 			title: m.dedicatedServerDialog_trustTitle(),
 			kind: 'warning'
 		});
-		if (accepted) this.form.remote.transport.trustedHostKey = fingerprint;
+		if (accepted) this.form.remote.trustedHostKey = fingerprint;
 		return accepted;
 	}
 
 	async trustInvalidCertificate(fingerprint: string) {
 		const accepted = await confirm(
 			m.dedicatedServerDialog_certificateMessage({
-				host: this.form.remote.transport.host.trim(),
+				host: this.form.remote.host.trim(),
 				fingerprint
 			}),
 			{
@@ -278,7 +284,7 @@ export class ServerFormState {
 				kind: 'warning'
 			}
 		);
-		if (accepted) this.form.remote.transport.trustedCertificate = fingerprint;
+		if (accepted) this.form.remote.trustedCertificate = fingerprint;
 		return accepted;
 	}
 
@@ -291,16 +297,16 @@ export class ServerFormState {
 			let result = await api.profile.server.testRemoteConnection(current.remote, password);
 			if (result.status === 'hostKeyUntrusted') {
 				if (!(await this.trustHost(result.fingerprint))) return;
-				current.remote.transport.trustedHostKey = this.form.remote.transport.trustedHostKey;
+				current.remote.trustedHostKey = this.form.remote.trustedHostKey;
 				result = await api.profile.server.testRemoteConnection(current.remote, password);
 			}
 			if (result.status === 'certificateUntrusted') {
 				if (!(await this.trustInvalidCertificate(result.fingerprint))) return;
-				current.remote.transport.trustedCertificate = this.form.remote.transport.trustedCertificate;
+				current.remote.trustedCertificate = this.form.remote.trustedCertificate;
 				result = await api.profile.server.testRemoteConnection(current.remote, password);
 			}
 			if (result.status !== 'connected') return;
-			const { host, protocol, trustedCertificate } = this.form.remote.transport;
+			const { host, protocol, trustedCertificate } = this.form.remote;
 			await message(
 				!result.encrypted
 					? m.dedicatedServerDialog_connectionPlain({ host })

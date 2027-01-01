@@ -35,6 +35,8 @@ export const applyConfig = (
 ) => invoke<string[]>('apply_sync_config', { files, remember, restoreDeleted, profileId });
 export const setConfigPolicy = (file: string, policy: SyncConfigUpdatePolicy, profileId: number) =>
 	invoke('set_sync_config_policy', { file, policy, profileId });
+export const setPreserveExtras = (preserveExtras: boolean, profileId: number) =>
+	invoke('set_sync_preserve_extras', { preserveExtras, profileId });
 export const getOwned = () => invoke<ListedSyncProfile[]>('get_owned_sync_profiles');
 export const login = () => invoke<SyncUser>('login');
 export const logout = () => invoke('logout');

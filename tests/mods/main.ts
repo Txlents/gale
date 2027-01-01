@@ -2,6 +2,7 @@ import { mockConvertFileSrc, mockIPC } from '@tauri-apps/api/mocks';
 import { mount } from 'svelte';
 import type { AlternativeReason, Mod, ProfileMod, UnknownMod } from '$lib/types';
 import { Backend, ModType } from '$lib/types';
+import Harness from './Harness.svelte';
 import Toasts from '$lib/components/misc/Toasts.svelte';
 import '../../src/app.css';
 
@@ -75,7 +76,28 @@ mockIPC((cmd, args) => {
 			return { active: game, all: [game], favorites: [], lastUpdated: '' };
 		}
 		case 'get_profile_info':
-			return { activeId: 1, profiles: [{ id: 1, name: 'Review', sync: null }] };
+			return {
+				activeId: 1,
+				profiles: [
+					{
+						id: 1,
+						name: 'Review',
+						// `?subscriber` pulled the publication; `=ownMods` also keeps the
+						// user's own mods.
+						sync: params.has('subscriber')
+							? {
+									id: 'sync-1',
+									owner: { discordId: '1', name: 'owner', displayName: 'Owner', avatar: null },
+									syncedAt: '',
+									updatedAt: '',
+									missing: false,
+									preserveExtras: params.get('subscriber') === 'ownMods',
+									syncedMods: ['Author-DualSourceMod', 'Author-Missing1']
+								}
+							: null
+					}
+				]
+			};
 		case 'query_profile': {
 			if (params.has('alt')) {
 				const data = remote(Backend.Thunderstore, '1.0.0', '00000000-0000-0000-0000-000000000010');
@@ -147,8 +169,16 @@ mockIPC((cmd, args) => {
 						: []
 				};
 			}
+			const published = remote(
+				Backend.Thunderstore,
+				'1.0.0',
+				'00000000-0000-0000-0000-000000000010'
+			);
+			published.uuid = '00000000-0000-0000-0000-000000000020';
 			return {
-				mods: [local],
+				mods: params.has('subscriber')
+					? [local, { enabled: true, configFile: null, alternateBackend: null, data: published }]
+					: [local],
 				unknownMods,
 				totalModCount: 3,
 				updates: []
@@ -213,6 +243,8 @@ mockIPC((cmd, args) => {
 			});
 		case 'is_installing':
 			return false;
+		case 'toggle_mod':
+			return { type: 'done' };
 		case 'force_remove_mods':
 		case 'install_mod':
 		case 'change_mod_version':
@@ -226,10 +258,7 @@ mockIPC((cmd, args) => {
 mockConvertFileSrc('windows');
 mount(Toasts, { target: document.body });
 
-if (params.has('browse')) {
-	const { default: Page } = await import('../../src/routes/browse/+page.svelte');
-	mount(Page, { target: document.getElementById('app')! });
-} else {
-	const { default: Page } = await import('../../src/routes/+page.svelte');
-	mount(Page, { target: document.getElementById('app')! });
-}
+const { default: Page } = params.has('browse')
+	? await import('../../src/routes/browse/+page.svelte')
+	: await import('../../src/routes/+page.svelte');
+mount(Harness, { target: document.getElementById('app')!, props: { page: Page } });

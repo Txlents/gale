@@ -50,7 +50,7 @@ impl From<Game> for FrontendGame {
             mod_loader: value.mod_loader.as_str(),
             platforms,
             backends: value.backends.clone(),
-            dedicated_server: server::dedicated::for_game(value).map(|server| {
+            dedicated_server: value.dedicated_server.as_ref().map(|server| {
                 FrontendDedicatedServer {
                     platforms: server.platforms.iter().collect(),
                     default_port: server.default_port,

@@ -13,6 +13,12 @@
 
 - **Restart now**, for when a deployment is finished but the server hasn't restarted. It needs a hosting provider and doesn't restart the server while someone is playing.
 - If you close Gale while it changes your server, it can finish in the background and then quit. The window comes back if something needs your attention.
+- **Keep my own mods** in the profile sync window, for profiles that someone else publishes. You can add your own mods next to the published ones, and updates leave yours alone. It's off by default.
+- From upstream Gale 1.23.2 to 1.24.0:
+  - Mod context option to resume ignored mod updates (thanks [@AzumattDev](https://github.com/AzumattDev))
+  - Ability to ignore config when importing profiles (thanks [@DeveloperBlue](https://github.com/DeveloperBlue))
+  - Korean translation, and updates to the other languages
+  - Support for Lovely 0.10.0+ by adding `winmm.dll` to Lovely's installed files. If you installed Lovely at that version before, clear your mod cache and reinstall it.
 
 ### Changed
 
@@ -21,6 +27,12 @@
 - The server page reads the server when you open it, refresh it, publish, or deploy, and not once a minute.
 - Export keeps a file excluded even while the file is missing, when you duplicate the profile, and when you import another profile over it.
 - Publishing waits until the profile's mod installations have finished.
+- Launching a server on this computer now works the way it does in upstream Gale. A public server needs a password of at least 5 characters that isn't part of the world name, and a private server can go without one.
+- Dedicated server settings are saved the way upstream Gale saves them. Gale converts your existing settings.
+- From upstream Gale 1.23.2 to 1.24.0:
+  - A backup of the database is now created before running migrations
+  - Icons for Thunderstore games and mods now come from `ccdn.thunderstore.io`, and icons for Hexium-exclusive games from Hexium (thanks [@ebkr](https://github.com/ebkr) and [@AzumattDev](https://github.com/AzumattDev))
+  - `UserData` is now a recognized MelonLoader subdirectory, similar to `UserLibs`
 
 ### Fixed
 
@@ -39,6 +51,18 @@
 - When a deployment fails partway, the server page says that it didn't finish. Before, if you then published the previous mods again, Gale could show the server as up to date.
 - If a deployment is interrupted while it replaces a file, that file no longer blocks every later deployment, and Gale no longer forgets which files it manages.
 - Turning off **Remember password** in one profile no longer deletes the saved password of the next profile you open and save.
+- From upstream Gale 1.23.2 to 1.24.0:
+  - Infinite values in BepInEx config files causing a parse error
+  - Scrolling while dragging a mod sometimes causing the app to freeze
+  - The mod drag overlay not being rendered due to a type error
+  - r2modman profile import for R.E.P.O and ROUNDS (thanks [@MianReplicate](https://github.com/MianReplicate))
+  - Deep links not working in some Flatpak installs
+  - Changelog dialog sometimes scrolling down when opened
+  - Profile mod switches being hidden by Windows High Contrast mode
+  - Launching vanilla not fully disabling BepInEx and other mod loaders
+  - Scrollbars always being drawn on top of other elements on some Linux systems
+  - Hexium mod icons not updating when the mod icon is updated
+  - Author not being displayed for locally imported mods (thanks [@MarkN2000](https://github.com/MarkN2000))
 
 ## 1.26.2 (2026-10-28)
 

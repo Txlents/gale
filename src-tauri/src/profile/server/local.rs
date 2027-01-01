@@ -1,74 +1,101 @@
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
-use eyre::{Context, OptionExt, Result};
+use eyre::{Context, OptionExt, Result, ensure};
+use tokio::process::Child;
 use tracing::info;
 
-use super::{args, config::LocalServerSettings, dedicated};
 use crate::{
     game::{Game, platform::Platform},
     prefs::Prefs,
-    profile::{ManagedGame, Profile, launch},
+    profile::{
+        ManagedGame, launch,
+        server::config::{GameServerSettings, LocalServerSettings},
+    },
 };
 
 pub struct LocalServerProcess {
-    pub child: tokio::process::Child,
+    pub child: Child,
     pub server_dir: PathBuf,
     pub profile_id: i64,
     pub game: Game,
 }
 
-/// Launches a dedicated server on this machine for `profile`.
-///
-/// The caller is expected to have validated `settings` with
-/// [`args::validate_game_args`] already; this only resolves the installation,
-/// applies arguments and spawns the process.
 pub fn launch(
     game: &ManagedGame,
-    profile: &Profile,
     settings: &LocalServerSettings,
-    password: &str,
+    password: Option<String>,
     prefs: &Prefs,
 ) -> Result<LocalServerProcess> {
+    settings.validate(password.as_deref())?;
+
+    game.game
+        .dedicated_server
+        .as_ref()
+        .ok_or_eyre("this game does not define a dedicated server")?;
+
+    ensure!(
+        game.game.slug.as_ref() == settings.game_slug(),
+        "dedicated server settings do not match the active game"
+    );
+
     let (server_dir, server_platform) = locate_server_dir(game, prefs)?;
     let executable = launch::find_executable(&server_dir)
         .context("failed to locate dedicated server executable")?;
 
-    game.copy_required_files(&server_dir, &profile.path)
-        .context("failed to prepare mod loader files for dedicated server")?;
+    let profile = game.active_profile();
+    let mut command = Command::new(&executable);
 
-    let mut command = std::process::Command::new(&executable);
+    match &settings.game {
+        GameServerSettings::Valheim {
+            server_name,
+            world,
+            port,
+            public_server,
+            crossplay,
+            ..
+        } => {
+            if matches!(server_platform, Platform::Steam)
+                && let Some(steam) = &game.game.platforms.steam
+            {
+                // Valheim's dedicated server still checks the client app ID.
+                command.env("SteamAppId", steam.id.to_string());
+            }
 
-    // The dedicated server executable runs outside Steam, so it needs the
-    // app id in the environment for Steamworks to initialize.
-    if matches!(server_platform, Platform::Steam)
-        && let Some(steam) = &game.game.platforms.steam
-    {
-        command.env("SteamAppId", steam.id.to_string());
+            command
+                .arg("-nographics")
+                .arg("-batchmode")
+                .arg("-name")
+                .arg(server_name.trim())
+                .arg("-port")
+                .arg(port.to_string())
+                .arg("-world")
+                .arg(world.trim())
+                .arg("-public")
+                .arg(if *public_server { "1" } else { "0" });
+
+            if let Some(password) = password.as_deref().filter(|password| !password.is_empty()) {
+                command.arg("-password").arg(password);
+            }
+
+            if *crossplay {
+                command.arg("-crossplay");
+            }
+        }
     }
 
     command.current_dir(&server_dir);
+    configure_mod_loader(game, &mut command, &server_dir, server_platform)?;
 
-    args::apply_game_args(&mut command, game.game, settings, password)?;
-
-    game.apply_mod_loader_args(
-        &mut command,
-        &server_dir,
-        Some(server_platform),
-        &profile.path,
-    )
-    .context("failed to configure mod loader")?;
-
-    if !settings.extra_args.is_empty() {
-        launch::custom_args::add_args(&mut command, &settings.extra_args)
-            .context("failed to apply dedicated server launch arguments")?;
-    }
+    launch::custom_args::add_args(&mut command, &settings.extra_args)
+        .context("failed to apply dedicated server launch arguments")?;
 
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
 
-        // Give the server its own console window so its log stays visible
-        // instead of dying silently with Gale.
         const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 
         command.creation_flags(CREATE_NEW_CONSOLE);
@@ -94,8 +121,24 @@ pub fn launch(
     })
 }
 
+fn configure_mod_loader(
+    game: &ManagedGame,
+    command: &mut Command,
+    server_dir: &Path,
+    server_platform: Platform,
+) -> Result<()> {
+    game.copy_required_files(server_dir)
+        .context("failed to prepare mod loader files for dedicated server")?;
+
+    game.apply_mod_loader_args(command, server_dir, Some(server_platform), false)
+        .context("failed to configure mod loader")
+}
+
 pub fn locate_server_dir(game: &ManagedGame, prefs: &Prefs) -> Result<(PathBuf, Platform)> {
-    let dedicated = dedicated::for_game(game.game)
+    let dedicated = game
+        .game
+        .dedicated_server
+        .as_ref()
         .ok_or_eyre("this game does not define a dedicated server")?;
 
     let preferred_platform = prefs
@@ -122,4 +165,88 @@ pub fn locate_server_dir(game: &ManagedGame, prefs: &Prefs) -> Result<(PathBuf, 
     );
 
     Ok((server_dir, server_platform))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::{HashMap, HashSet},
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
+
+    use tempfile::tempdir;
+
+    use super::configure_mod_loader;
+    use crate::{
+        config::ConfigCache,
+        game::{self, platform::Platform},
+        profile::{ManagedGame, Profile},
+    };
+
+    fn managed_game(profile_dir: &Path) -> ManagedGame {
+        let game = game::from_slug("valheim").unwrap();
+
+        ManagedGame {
+            id: 1,
+            game,
+            path: PathBuf::new(),
+            profiles: vec![Profile {
+                id: 1,
+                name: "Test".to_owned(),
+                path: profile_dir.to_owned(),
+                mods: Vec::new(),
+                game,
+                ignored_version_updates: HashSet::new(),
+                ignored_package_updates: HashSet::new(),
+                config_cache: ConfigCache::default(),
+                linked_config: HashMap::new(),
+                modpack: None,
+                sync: None,
+                custom_args: String::new(),
+                server_settings: None,
+                missing: false,
+                excluded_export_files: HashSet::new(),
+            }],
+            favorite: false,
+            active_profile_id: 1,
+        }
+    }
+
+    #[test]
+    fn profile_requires_mod_loader() {
+        let profile = tempdir().unwrap();
+        let server = tempdir().unwrap();
+        let game = managed_game(profile.path());
+        let mut command = Command::new("server");
+
+        let error =
+            configure_mod_loader(&game, &mut command, server.path(), Platform::Steam).unwrap_err();
+
+        assert!(format!("{error:#}").contains("failed to read BepInEx core directory"));
+    }
+
+    #[test]
+    fn profile_configures_mod_loader() {
+        let profile = tempdir().unwrap();
+        let server = tempdir().unwrap();
+        let core = profile.path().join("BepInEx/core");
+        fs::create_dir_all(&core).unwrap();
+        fs::write(core.join("BepInEx.Unity.Mono.Preloader.dll"), []).unwrap();
+        fs::write(profile.path().join(".doorstop_version"), "4.0.0").unwrap();
+        let game = managed_game(profile.path());
+        let mut command = Command::new("server");
+
+        configure_mod_loader(&game, &mut command, server.path(), Platform::Steam).unwrap();
+
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(args[0], "--doorstop-enabled");
+        assert_eq!(args[1], "true");
+        assert_eq!(args[2], "--doorstop-target-assembly");
+        assert!(args[3].ends_with("BepInEx.Unity.Mono.Preloader.dll"));
+    }
 }

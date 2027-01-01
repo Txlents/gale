@@ -5,9 +5,7 @@ use crate::state::ManagerExt;
 
 pub mod commands;
 
-pub(crate) mod args;
 pub(crate) mod config;
-pub(crate) mod dedicated;
 pub(crate) mod local;
 pub(crate) mod runtime;
 pub(crate) mod secrets;

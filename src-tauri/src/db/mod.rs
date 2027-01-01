@@ -1,16 +1,16 @@
 use std::{
     collections::HashSet,
     env, iter,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
 
-use eyre::{Context, Result, ensure, eyre};
+use eyre::{Context, Result, bail, ensure};
 use include_dir::include_dir;
 use rusqlite::{OptionalExtension, params, types::Type as SqliteType};
-use rusqlite_migration::{MigrationDefinitionError, Migrations};
+use rusqlite_migration::{Migrations, SchemaVersion};
 use serde::de::DeserializeOwned;
-use tracing::{info, trace, warn};
+use tracing::{debug, info, trace, warn};
 use uuid::Uuid;
 
 use crate::{
@@ -81,9 +81,63 @@ static MIGRATIONS_DIR: include_dir::Dir = include_dir!("$CARGO_MANIFEST_DIR/migr
 fn run_migrations(conn: &mut rusqlite::Connection) -> Result<()> {
     let migrations = Migrations::from_directory(&MIGRATIONS_DIR)?;
 
-    migrations.to_latest(conn).map_err(|err| if let rusqlite_migration::Error::MigrationDefinition(
-            MigrationDefinitionError::DatabaseTooFarAhead,
-        ) = err { eyre!("database has been modified by a newer version of Gale, please update to the latest version") } else { eyre!(err) })?;
+    let latest_version = MIGRATIONS_DIR.dirs().count();
+
+    let current_version = match migrations
+        .current_version(conn)
+        .context("failed to get current database version")?
+    {
+        SchemaVersion::NoneSet => {
+            debug!("database has no version set");
+            0usize
+        }
+        SchemaVersion::Inside(version) => version.into(),
+        SchemaVersion::Outside(_) => bail!(
+            "database has been modified by a newer version of Gale, please update to the latest version"
+        ),
+    };
+
+    if latest_version == current_version {
+        debug!(version = latest_version, "database is up to date");
+        return Ok(());
+    }
+
+    if current_version > 0
+        && let Some(db_path) = conn.path().filter(|path| !path.is_empty())
+    {
+        let backup_path = PathBuf::from(db_path).with_added_extension("bak");
+        debug!(path = %backup_path.display(), "creating backup of database before migration");
+
+        back_up(conn, &backup_path)
+            .context("failed to create backup of database before migration")?;
+    }
+
+    migrations.to_version(conn, latest_version)?;
+
+    Ok(())
+}
+
+/// Copies the database to `path`, replacing an earlier backup.
+fn back_up(conn: &rusqlite::Connection, path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+        _ => (),
+    }
+
+    // unlike a copy of the file, this includes changes still in the WAL
+    conn.execute("VACUUM INTO ?", [path.to_string_lossy()])?;
+
+    // the sync session moves to the OS credential store after the migration,
+    // so it must not stay behind in the backup
+    let backup = rusqlite::Connection::open(path)?;
+    let has_auth: bool = backup.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'auth')",
+        (),
+        |row| row.get(0),
+    )?;
+    if has_auth {
+        backup.execute_batch("PRAGMA secure_delete=ON; UPDATE auth SET data=NULL; VACUUM;")?;
+    }
 
     Ok(())
 }
@@ -694,6 +748,43 @@ mod auth_security_tests {
             db.auth.get_password(),
             Err(keyring::Error::NoEntry)
         ));
+    }
+
+    #[test]
+    fn migration_backup_keeps_recent_changes_but_not_the_sync_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        Migrations::from_directory(&MIGRATIONS_DIR)
+            .unwrap()
+            .to_version(&mut conn, 10)
+            .unwrap();
+        conn.execute(
+            "INSERT INTO auth (id, data) VALUES (1, ?)",
+            [serde_json::to_string(&credentials("backup-refresh-secret")).unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO prefs (id, data) VALUES (1, 'recent-change')",
+            (),
+        )
+        .unwrap();
+
+        run_migrations(&mut conn).unwrap();
+
+        let backup_path = path.with_added_extension("bak");
+        let prefs: String = rusqlite::Connection::open(&backup_path)
+            .unwrap()
+            .query_row("SELECT data FROM prefs", (), |row| row.get(0))
+            .unwrap();
+        assert_eq!(prefs, "recent-change");
+        assert!(
+            !std::fs::read(&backup_path)
+                .unwrap()
+                .windows("backup-refresh-secret".len())
+                .any(|bytes| bytes == b"backup-refresh-secret")
+        );
     }
 
     #[test]

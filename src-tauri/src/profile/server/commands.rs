@@ -1,15 +1,12 @@
-use std::sync::Arc;
-
-use eyre::{Context, OptionExt};
+use eyre::Context;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, command};
-use tokio::sync::Mutex;
 
 use super::{
-    active_profile_id, args,
+    active_profile_id,
     config::ProfileServerSettings,
     ensure_no_pending_installs, local,
-    runtime::{self, ServerStatus, SharedChild},
+    runtime::{self, ServerStatus},
     secrets::{ServerSecret, ServerSecrets},
     settings_store::{SaveServerSettingsRequest, persist_settings, update_settings_for},
 };
@@ -121,72 +118,48 @@ pub async fn launch_dedicated_server(
     let secrets = ServerSecrets::for_profile(profile_id)?;
     let password = secrets.resolve(ServerSecret::GamePassword, &request.password)?;
 
-    // Resolve by the captured id. The `pull_profile` call awaited, so the
-    // active profile may have changed since then. Never combine profile
-    // A's credentials with profile B's settings or launch context.
-    let game = app.lock_manager().profile_by_id(profile_id)?.0;
-    let settings = request.settings;
-    args::validate_game_args(game, &settings.local, &password)?;
+    let settings = request.settings.local;
+    settings.validate(Some(&password))?;
     // the page may hold unsaved remote edits, which launching must not save
-    let saved = settings.local.clone();
-    update_settings_for(&app, profile_id, |stored| stored.local = saved)?;
+    update_settings_for(&app, profile_id, |stored| stored.local = settings.clone())?;
     secrets.persist(
         ServerSecret::GamePassword,
         &password,
         request.remember_password,
     )?;
 
-    let (status, child, pid) = {
-        let manager = app.lock_manager();
-        let (game, profile) = manager.profile_by_id(profile_id)?;
-        let managed = manager
-            .games
-            .get(&game)
-            .ok_or_eyre("the profile's game is not installed")?;
+    let manager = app.lock_manager();
+    // The pull took a while. Never start another profile's mods with this
+    // profile's settings and password.
+    if manager.active_profile().id != profile_id {
+        return Err(eyre::eyre!("the active profile changed before the server started").into());
+    }
 
-        // Installs write under the manager lock held here and refuse a
-        // locked profile, so one that has not started yet fails cleanly. A
-        // batch already underway must finish first: refusing it midway
-        // would roll back files the server is about to load.
-        if app.install_queue().lock().has_any_for_profile(profile_id) {
-            return Err(eyre::eyre!(
-                "please wait for mod installations to finish before starting the server"
-            )
-            .into());
-        }
+    // Installs write under the manager lock held here and refuse a
+    // locked profile, so one that has not started yet fails cleanly. A
+    // batch already underway must finish first: refusing it midway
+    // would roll back files the server is about to load.
+    if app.install_queue().lock().has_any_for_profile(profile_id) {
+        return Err(eyre::eyre!(
+            "please wait for mod installations to finish before starting the server"
+        )
+        .into());
+    }
 
-        // Keep the runtime locked from the final check through registration
-        // so concurrent launches cannot leave an untracked process running.
-        let mut runtime = app.lock_server_runtime();
-        if runtime.is_running() {
-            return Err(eyre::eyre!("a Gale-managed dedicated server is already running").into());
-        }
-        let process = local::launch(
-            managed,
-            profile,
-            &settings.local,
-            &password,
-            &app.lock_prefs(),
-        )?;
-        let pid = process
-            .child
-            .id()
-            .ok_or_eyre("dedicated server process has no pid")?;
-        let child: SharedChild = Arc::new(Mutex::new(process.child));
-        let status = runtime.register(
-            process.profile_id,
-            process.game,
-            process.server_dir,
-            pid,
-            child.clone(),
-        )?;
-        (status, child, pid)
-    };
+    // Servers only start under the manager lock, so nothing else can
+    // register one between this check and `start`.
+    if app.lock_server_runtime().is_running() {
+        return Err(eyre::eyre!("a Gale-managed dedicated server is already running").into());
+    }
 
-    runtime::emit_status(&app, &status);
-    runtime::watch(app.clone(), child, pid);
+    let process = local::launch(
+        manager.active_game(),
+        &settings,
+        Some(password),
+        &app.lock_prefs(),
+    )?;
 
-    Ok(status)
+    Ok(runtime::start(&app, process)?)
 }
 
 #[command]

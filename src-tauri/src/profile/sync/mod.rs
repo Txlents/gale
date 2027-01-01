@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     env,
     fmt::Display,
     path::{Path, PathBuf},
@@ -19,11 +19,12 @@ use super::export::{
 };
 use crate::{
     profile::{
-        Profile,
+        ModKey, Profile,
         import::{ImportOptions, ImportTarget},
         install::InstallOptions,
     },
     state::ManagerExt,
+    thunderstore::VersionIdent,
 };
 
 mod apply;
@@ -104,6 +105,13 @@ pub struct SyncProfileData {
     pub published: Option<PublishedState>,
     #[serde(default)]
     pub applied: Option<AppliedState>,
+    /// Pulling keeps mods the user added to the profile.
+    #[serde(default)]
+    preserve_extras: bool,
+    /// Full names of the mods in the last publication installed here. A mod
+    /// its owner removes later is told apart from one the user added by this.
+    #[serde(default)]
+    synced_mods: Option<BTreeSet<String>>,
 }
 
 impl SyncProfileData {
@@ -111,6 +119,17 @@ impl SyncProfileData {
     pub(crate) fn latest_mods(&self) -> Option<&ModRevision> {
         let published = self.published.as_ref().map(|state| &state.mods_revision);
         published.or_else(|| Some(&self.applied.as_ref()?.latest.as_ref()?.mods_revision))
+    }
+
+    /// The mods pulled into this profile before that `manifest` no longer lists.
+    fn withdrawn_mods(&self, manifest: &ProfileManifest) -> BTreeSet<String> {
+        let listed = mod_names(&manifest.mods);
+        self.synced_mods
+            .iter()
+            .flatten()
+            .filter(|name| !listed.contains(*name))
+            .cloned()
+            .collect()
     }
 
     /// Records the newest known remote revision. An older response, such as a
@@ -223,6 +242,8 @@ impl From<SyncProfileMetadata> for SyncProfileData {
             missing: false,
             published: None,
             applied: None,
+            preserve_extras: false,
+            synced_mods: None,
         }
     }
 }
@@ -430,35 +451,54 @@ fn apply_to_state(
 /// Whether the profile's installed thunderstore mods exactly match the
 /// manifest, by (owner, name, version, enabled) tuples.
 fn mod_set_matches(profile: &Profile, expected: &[R2Mod]) -> bool {
+    installed_set(profile, |_| true) == expected_set(expected)
+}
+
+/// Like [`mod_set_matches`], but allows mods the manifest does not list.
+fn mod_set_includes(profile: &Profile, expected: &[R2Mod]) -> bool {
+    let listed: HashSet<ModKey> = expected
+        .iter()
+        .map(|r2_mod| ModKey::new(r2_mod.version_ident().full_name()))
+        .collect();
+
+    installed_set(profile, |key| listed.contains(key)) == expected_set(expected)
+}
+
+type ModTuple = (String, String, String, bool);
+
+fn installed_set(profile: &Profile, include: impl Fn(&ModKey) -> bool) -> Vec<ModTuple> {
     let mut installed: Vec<_> = profile
         .thunderstore_mods()
-        .map(|(ts_mod, enabled)| {
-            let (owner, name, version) = ts_mod.ident.split();
-            (
-                owner.to_owned(),
-                name.to_owned(),
-                version.to_owned(),
-                enabled,
-            )
-        })
+        .filter(|(ts_mod, _)| include(&ModKey::new(ts_mod.ident.full_name())))
+        .map(|(ts_mod, enabled)| mod_tuple(&ts_mod.ident, enabled))
         .collect();
     installed.sort();
+    installed
+}
 
+fn expected_set(expected: &[R2Mod]) -> Vec<ModTuple> {
     let mut expected: Vec<_> = expected
         .iter()
-        .map(|r2_mod| {
-            let ident = r2_mod.version_ident();
-            (
-                ident.owner().to_owned(),
-                ident.name().to_owned(),
-                ident.version().to_owned(),
-                r2_mod.enabled,
-            )
-        })
+        .map(|r2_mod| mod_tuple(&r2_mod.version_ident(), r2_mod.enabled))
         .collect();
     expected.sort();
+    expected
+}
 
-    installed == expected
+fn mod_tuple(ident: &VersionIdent, enabled: bool) -> ModTuple {
+    let (owner, name, version) = ident.split();
+    (
+        owner.to_owned(),
+        name.to_owned(),
+        version.to_owned(),
+        enabled,
+    )
+}
+
+fn mod_names(mods: &[R2Mod]) -> BTreeSet<String> {
+    mods.iter()
+        .map(|r2_mod| r2_mod.version_ident().full_name().to_owned())
+        .collect()
 }
 
 /// The local destination a sync archive resolves to under the manager lock:
@@ -539,6 +579,13 @@ async fn apply_archive(
         .as_ref()
         .is_some_and(|sync| sync.published.is_some());
 
+    // the publisher's own profile always matches the publication
+    let preserve_extras = !was_owner
+        && resolved
+            .prior_sync
+            .as_ref()
+            .is_some_and(|sync| sync.preserve_extras);
+
     let needs_install = action == SyncArchiveAction::Clone
         || resolved
             .prior_sync
@@ -556,11 +603,19 @@ async fn apply_archive(
     let mut install = if needs_install {
         super::import::resolve_manifest_sources(&mut manifest, &app.lock_thunderstore());
         let expected_mods = normalized.selective.then(|| manifest.mods.clone());
+        let withdrawn = resolved
+            .prior_sync
+            .as_ref()
+            .map(|sync| sync.withdrawn_mods(&manifest))
+            .unwrap_or_default();
 
         let imported = super::import::import_manifest(
             manifest,
             target,
-            ImportOptions::default().ignore_missing_mods(!normalized.selective),
+            ImportOptions::default()
+                .ignore_missing_mods(!normalized.selective)
+                .merge(preserve_extras)
+                .withdrawn(withdrawn),
             InstallOptions::default(),
             app,
         )
@@ -644,7 +699,11 @@ async fn apply_archive(
 
         if let Some((_, Some(expected))) = &install {
             ensure!(
-                mod_set_matches(profile, expected),
+                if preserve_extras {
+                    mod_set_includes(profile, expected)
+                } else {
+                    mod_set_matches(profile, expected)
+                },
                 "installed mod set does not match the synced manifest"
             );
         }
@@ -689,6 +748,12 @@ async fn apply_archive(
                     missing: false,
                     published,
                     applied: Some(applied),
+                    // may have changed while the mods were installing
+                    preserve_extras: profile
+                        .sync
+                        .as_ref()
+                        .is_some_and(|sync| sync.preserve_extras),
+                    synced_mods: Some(mod_names(&normalized.manifest.mods)),
                 });
                 profile.save(app, true)?;
                 Ok(report)
@@ -1050,6 +1115,21 @@ pub(crate) async fn read_archive(mut response: reqwest::Response) -> Result<Vec<
     }
 
     Ok(bytes)
+}
+
+fn set_preserve_extras(preserve_extras: bool, profile_id: i64, app: &AppHandle) -> Result<()> {
+    let mut manager = app.lock_manager();
+    let (_, profile) = manager.profile_by_id_mut(profile_id)?;
+    // until now every pull removed anything the publication did not list
+    let installed: BTreeSet<String> = profile
+        .thunderstore_mods()
+        .map(|(ts_mod, _)| ts_mod.ident.full_name().to_owned())
+        .collect();
+    let sync = profile.sync.as_mut().ok_or_eyre("profile is not synced")?;
+
+    sync.preserve_extras = preserve_extras;
+    sync.synced_mods.get_or_insert(installed);
+    profile.save(app, true)
 }
 
 async fn delete_profile(id: &str, app: &AppHandle) -> Result<()> {
@@ -1459,6 +1539,8 @@ mod tests {
                 missing: false,
                 published: None,
                 applied: None,
+                preserve_extras: false,
+                synced_mods: None,
             }
         }
 
@@ -1693,6 +1775,8 @@ mod tests {
             missing: false,
             published: None,
             applied: Some(applied),
+            preserve_extras: false,
+            synced_mods: None,
         }
     }
 
@@ -1948,6 +2032,50 @@ mod tests {
         assert!(!mod_set_matches(&profile, &expected));
 
         assert!(!mod_set_matches(&profile_with_mods(vec![]), &expected));
+    }
+
+    #[test]
+    fn keeping_extra_mods_still_requires_the_published_ones() {
+        let expected = vec![R2Mod {
+            ident: PackageIdent::from(("Author", "Mod")),
+            version: semver::Version::new(1, 0, 0).into(),
+            enabled: true,
+            source: Backend::Thunderstore,
+        }];
+        let own = ts_mod("Other-Pkg-1.0.0", mod_id(2), true);
+
+        for (published, matches) in [
+            (vec![ts_mod("Author-Mod-1.0.0", mod_id(1), true)], true),
+            (vec![ts_mod("Author-Mod-1.0.1", mod_id(1), true)], false),
+            (vec![ts_mod("Author-Mod-1.0.0", mod_id(1), false)], false),
+            (vec![], false),
+        ] {
+            let mut mods = published;
+            mods.push(own.clone());
+            assert_eq!(
+                mod_set_includes(&profile_with_mods(mods), &expected),
+                matches
+            );
+        }
+    }
+
+    #[test]
+    fn only_mods_from_an_earlier_publication_count_as_withdrawn() {
+        let mut sync = sync_data("sync-id", AppliedState::default());
+        let manifest = crate::profile::export::build_manifest(&profile_with_mods(vec![ts_mod(
+            "Author-Kept-2.0.0",
+            mod_id(1),
+            true,
+        )]));
+
+        // nothing is known to be withdrawn until a pull recorded its mods
+        assert!(sync.withdrawn_mods(&manifest).is_empty());
+
+        sync.synced_mods = Some(["Author-Kept", "Author-Gone"].map(str::to_owned).into());
+        assert_eq!(
+            sync.withdrawn_mods(&manifest),
+            BTreeSet::from(["Author-Gone".to_owned()])
+        );
     }
 
     #[test]

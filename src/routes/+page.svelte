@@ -95,6 +95,12 @@
 			}
 		},
 		{
+			label: m.page_modContextItem_resumeUpdates(),
+			icon: 'mdi:bell',
+			onclick: resumeUpdates,
+			showFor: (mod, profileLocked) => updates.get(mod.data.uuid)?.ignore === true && !profileLocked
+		},
+		{
 			label: m.page_modContextItem_showDependants(),
 			icon: 'mdi:source-branch',
 			onclick: openDependants
@@ -253,6 +259,17 @@
 		await refresh();
 	}
 
+	async function resumeUpdates(mod: ProfileMod) {
+		const update = updates.get(mod.data.uuid);
+		if (!update) return;
+
+		await api.profile.update.resume(update.updatedId);
+		await refresh();
+		pushInfoToast({
+			message: m.page_modContextItem_resumeUpdates_message({ name: mod.data.name })
+		});
+	}
+
 	async function onmove(item: ListItem, fromIndex: number, toIndex: number) {
 		if (item.type !== 'mod') return;
 
@@ -283,6 +300,11 @@
 	);
 
 	let locked = $derived(profiles.activeLocked);
+	let changeableUnknownMods = $derived(
+		unknownMods.filter((mod) => !profiles.isModLocked(mod.fullName))
+	);
+
+	const isLocked = (mod: ProfileMod) => profiles.isModLocked(`${mod.data.author}-${mod.data.name}`);
 </script>
 
 <div class="flex grow overflow-hidden">
@@ -295,10 +317,10 @@
 			<UpdateAllBanner updates={updates.values().toArray()} />
 		{/if}
 
-		{#if unknownMods.length > 0}
+		{#if changeableUnknownMods.length > 0}
 			<UnknownModsBanner
-				mods={unknownMods}
-				uninstallAll={() => forceUninstall(...unknownMods.map((mod) => mod.uuid))}
+				mods={changeableUnknownMods}
+				onUninstall={() => forceUninstall(...changeableUnknownMods.map((mod) => mod.uuid))}
 				switchSource={(alt) => switchSource(alt)}
 			/>
 		{/if}
@@ -327,7 +349,7 @@
 					<ProfileModListItem
 						{mod}
 						{index}
-						{locked}
+						locked={isLocked(mod)}
 						{contextItems}
 						update={updates.get(mod.data.uuid)}
 						selected={selectedMod?.data.uuid === mod.data.uuid}
@@ -347,15 +369,16 @@
 
 	{#if selectedMod}
 		{@const update = updates.get(selectedMod.data.uuid)}
+		{@const selectedLocked = isLocked(selectedMod)}
 
 		<ModDetails
 			mod={selectedMod.data}
 			enabled={selectedMod.enabled}
 			configFile={selectedMod.configFile}
-			contextItems={resolveModContextItems(contextItems, selectedMod, locked)}
+			contextItems={resolveModContextItems(contextItems, selectedMod, selectedLocked)}
 			onclose={() => (selectedMod = null)}
 		>
-			{#if update && !locked}
+			{#if update && !selectedLocked}
 				{@const isPrerelease = isNonReleaseVersion(update?.new)}
 
 				<Button
@@ -377,7 +400,7 @@
 				</Button>
 			{/if}
 
-			{#if selectedMod.alternateBackend?.reason && !locked}
+			{#if selectedMod.alternateBackend?.reason && !selectedLocked}
 				{@const alt = selectedMod.alternateBackend}
 
 				<p class="text-primary-600 dark:text-primary-300 mt-3 text-sm">

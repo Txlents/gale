@@ -52,7 +52,7 @@
 		<Label for={`${formId}-field-1`}>{m.dedicatedServerDialog_serverName()}</Label><InputField
 			id={`${formId}-field-1`}
 			class="mt-1 w-full"
-			bind:value={form.form.serverName}
+			bind:value={form.form.local.game.serverName}
 			placeholder={m.dedicatedServerDialog_serverNamePlaceholder()}
 		/>
 	</div>
@@ -60,7 +60,7 @@
 		<Label for={`${formId}-field-2`}>{m.dedicatedServerDialog_world()}</Label><InputField
 			id={`${formId}-field-2`}
 			class="mt-1 w-full"
-			bind:value={form.form.world}
+			bind:value={form.form.local.game.world}
 			placeholder={m.dedicatedServerDialog_worldPlaceholder()}
 		/>
 	</div>
@@ -90,12 +90,12 @@
 	<div class="flex items-center">
 		<Label inline for={`${formId}-field-6`}>{m.dedicatedServerDialog_public()}</Label><Info
 			>{m.dedicatedServerDialog_publicInfo()}</Info
-		><Checkbox id={`${formId}-field-6`} bind:checked={form.form.publicServer} />
+		><Checkbox id={`${formId}-field-6`} bind:checked={form.form.local.game.publicServer} />
 	</div>
 	<div class="flex items-center">
 		<Label inline for={`${formId}-field-7`}>{m.dedicatedServerDialog_crossplay()}</Label><Info
 			>{m.dedicatedServerDialog_crossplayInfo()}</Info
-		><Checkbox id={`${formId}-field-7`} bind:checked={form.form.crossplay} />
+		><Checkbox id={`${formId}-field-7`} bind:checked={form.form.local.game.crossplay} />
 	</div>
 
 	<details class="mt-2">
@@ -107,7 +107,7 @@
 			><InputField
 				id={`${formId}-field-24`}
 				class="mt-1 w-full"
-				bind:value={form.form.extraArgs}
+				bind:value={form.form.local.extraArgs}
 				placeholder="-savedir ..."
 			/>
 		</div>

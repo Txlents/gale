@@ -9,11 +9,11 @@
 
 	type Props = {
 		mods: UnknownMod[];
-		uninstallAll: () => Promise<void>;
+		onUninstall: () => Promise<void>;
 		switchSource: (alternative: AlternateBackendInfo) => void;
 	};
 
-	let { mods, uninstallAll, switchSource }: Props = $props();
+	let { mods, onUninstall, switchSource }: Props = $props();
 
 	let dialogOpen = $state(false);
 </script>
@@ -61,7 +61,7 @@
 			icon="mdi:trash"
 			color="primary"
 			onclick={async () => {
-				await uninstallAll();
+				await onUninstall();
 				dialogOpen = false;
 			}}
 		>

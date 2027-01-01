@@ -49,6 +49,17 @@ pub async fn clone_sync_profile(id: String, name: String, app: AppHandle) -> Res
 }
 
 #[command]
+pub fn set_sync_preserve_extras(
+    preserve_extras: bool,
+    profile_id: i64,
+    app: AppHandle,
+) -> Result<()> {
+    super::set_preserve_extras(preserve_extras, profile_id, &app)?;
+
+    Ok(())
+}
+
+#[command]
 pub async fn disconnect_sync_profile(delete: bool, profile_id: i64, app: AppHandle) -> Result<()> {
     super::disconnect_profile(delete, profile_id, &app).await?;
 
