@@ -159,16 +159,42 @@ async fn read_code_from_backend(backend: Backend, key: Uuid, app: &AppHandle) ->
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ImportOptions {
-    import_all: bool,
+    config: ImportConfigOption,
     merge: bool,
     ignore_missing_mods: bool,
+    #[serde(skip)]
+    withdrawn: HashSet<ModKey>,
 }
 
 impl ImportOptions {
+    /// Keeps mods the manifest does not list, unless they are `withdrawn`.
+    pub fn merge(mut self, merge: bool) -> Self {
+        self.merge = merge;
+        self
+    }
+
+    /// Full names of mods to remove even when merging, because the profile
+    /// only has them from an earlier version of the manifest.
+    pub fn withdrawn(mut self, full_names: impl IntoIterator<Item = String>) -> Self {
+        self.withdrawn = full_names
+            .into_iter()
+            .map(|name| ModKey::new(&name))
+            .collect();
+        self
+    }
+
     pub fn ignore_missing_mods(mut self, ignore_missing_mods: bool) -> Self {
         self.ignore_missing_mods = ignore_missing_mods;
         self
     }
+}
+
+#[derive(Debug, Default, Deserialize, Clone, PartialEq, Eq)]
+pub enum ImportConfigOption {
+    All,
+    #[default]
+    Safe,
+    None,
 }
 
 pub(super) struct ImportedProfile {
@@ -281,6 +307,10 @@ pub(super) async fn import_profile(
 
             // the install succeeded; backed-up originals are no longer needed
             let committed = commit_import(&imported.path).and_then(|()| {
+                if options.config == ImportConfigOption::None {
+                    return Ok(());
+                }
+
                 import_config(
                     &imported.path,
                     &data.path,
@@ -368,7 +398,7 @@ fn prepare_import(
             super::server::ensure_profile_unlocked(app, profile_id)?;
             let (game, profile) = manager.profile_by_id_mut(profile_id)?;
 
-            let (to_install, revert) = incremental_update(options.merge, installs, profile)?;
+            let (to_install, revert) = incremental_update(options, installs, profile)?;
 
             profile.ignored_version_updates = ignored_version_updates;
             profile.ignored_package_updates = ignored_package_updates;
@@ -392,23 +422,22 @@ fn prepare_import(
                 .get_mut(&game)
                 .ok_or_eyre("target game is not managed")?;
 
-            let (profile, to_install, created, revert) = if let Some(profile_index) =
-                game.find_profile_index(&name)
-            {
-                // overwrite an existing profile
-                super::server::ensure_profile_unlocked(app, game.profiles[profile_index].id)?;
-                let profile = game.set_active_profile(profile_index)?;
-                let (to_install, revert) = incremental_update(options.merge, installs, profile)?;
+            let (profile, to_install, created, revert) =
+                if let Some(profile_index) = game.find_profile_index(&name) {
+                    // overwrite an existing profile
+                    super::server::ensure_profile_unlocked(app, game.profiles[profile_index].id)?;
+                    let profile = game.set_active_profile(profile_index)?;
+                    let (to_install, revert) = incremental_update(options, installs, profile)?;
 
-                (profile, to_install, false, Some(revert))
-            } else {
-                (
-                    game.create_profile(name, None, app.db())?,
-                    installs,
-                    true,
-                    None,
-                )
-            };
+                    (profile, to_install, false, Some(revert))
+                } else {
+                    (
+                        game.create_profile(name, None, app.db())?,
+                        installs,
+                        true,
+                        None,
+                    )
+                };
 
             profile.ignored_version_updates = ignored_version_updates;
             profile.ignored_package_updates = ignored_package_updates;
@@ -489,7 +518,7 @@ async fn wait_for_profile_installs(target: &ImportTarget, name: &str, app: &AppH
 }
 
 fn incremental_update(
-    merge: bool,
+    options: &ImportOptions,
     installs: impl IntoIterator<Item = ModInstall>,
     profile: &mut Profile,
 ) -> Result<(Vec<ModInstall>, ImportRevert)> {
@@ -527,11 +556,12 @@ fn incremental_update(
     let mut kept: HashMap<ModId, bool> = HashMap::new();
     let mut remove_mods: Vec<Uuid> = Vec::new();
     for (id, key, enabled) in current {
-        let superseded = if merge {
+        let superseded = if options.merge {
             // remove only the entries whose name the manifest replaces with another version
-            new_mods
-                .values()
-                .any(|install| install.key() == key && install.mod_id() != &id)
+            options.withdrawn.contains(&key)
+                || new_mods
+                    .values()
+                    .any(|install| install.key() == key && install.mod_id() != &id)
         } else {
             // remove all extra mods
             !new_mods.contains_key(&id)
@@ -597,7 +627,7 @@ where
     F: FnMut(&Path) -> bool,
 {
     let src_files: HashSet<PathBuf> = super::export::list_files(src)
-        .filter(|path| options.import_all || is_always_imported(path))
+        .filter(|path| options.config == ImportConfigOption::All || is_path_safe(path))
         .collect();
 
     let dest_files: HashSet<PathBuf> = super::export::find_config(dest, config_dirs)
@@ -649,7 +679,7 @@ where
     Ok(())
 }
 
-fn is_always_imported(path: impl AsRef<Path>) -> bool {
+fn is_path_safe(path: impl AsRef<Path>) -> bool {
     static EXCLUDE_SET: LazyLock<GlobSet> = LazyLock::new(|| {
         GlobSetBuilder::new()
             .add(Glob::new("export.r2x").unwrap())
@@ -795,7 +825,8 @@ mod tests {
             ),
         ];
 
-        let (to_install, revert) = incremental_update(false, installs, &mut profile).unwrap();
+        let (to_install, revert) =
+            incremental_update(&ImportOptions::default(), installs, &mut profile).unwrap();
 
         // A v1 and B were removed, C was toggled off
         assert_eq!(profile.mods.len(), 1);
@@ -828,7 +859,7 @@ mod tests {
             vec![ts_mod("Author-Mod-1.0.0", mod_id(1), true)],
         );
 
-        let result = incremental_update(false, Vec::new(), &mut profile);
+        let result = incremental_update(&ImportOptions::default(), Vec::new(), &mut profile);
 
         assert!(result.is_err());
         // the leftover backup is preserved, not silently deleted
@@ -868,7 +899,7 @@ mod tests {
             false,
         )];
 
-        let result = incremental_update(false, installs, &mut profile);
+        let result = incremental_update(&ImportOptions::default(), installs, &mut profile);
 
         assert!(result.is_err());
         // ModA was moved out and then restored; ModC's toggle never applied
@@ -906,7 +937,12 @@ mod tests {
             true,
         )];
 
-        let (to_install, revert) = incremental_update(true, installs, &mut profile).unwrap();
+        let (to_install, revert) = incremental_update(
+            &ImportOptions::default().merge(true),
+            installs,
+            &mut profile,
+        )
+        .unwrap();
 
         assert!(profile.mods.is_empty());
         assert_eq!(
@@ -924,6 +960,40 @@ mod tests {
                 .collect_vec(),
             [hexium]
         );
+    }
+
+    #[test]
+    fn merge_import_removes_withdrawn_mods_but_keeps_the_users_own() {
+        let dir = tempdir().unwrap();
+        let listed = mod_id(1);
+        let own = mod_id(3);
+
+        let mut profile = profile_at(
+            dir.path(),
+            vec![
+                ts_mod("Author-Listed-1.0.0", listed.clone(), true),
+                ts_mod("Author-Withdrawn-1.0.0", mod_id(2), true),
+                ts_mod("Author-Own-1.0.0", own.clone(), false),
+            ],
+        );
+        let installs = vec![ModInstall::test(
+            "Author-Listed-1.0.0",
+            listed.package_uuid,
+            listed.version_uuid,
+            true,
+        )];
+        let options = ImportOptions::default()
+            .merge(true)
+            .withdrawn(["Author-Withdrawn".to_owned()]);
+
+        let (to_install, _) = incremental_update(&options, installs, &mut profile).unwrap();
+
+        assert!(to_install.is_empty());
+        assert_eq!(
+            profile.mods.iter().map(ProfileMod::uuid).collect_vec(),
+            [listed.package_uuid, own.package_uuid]
+        );
+        assert!(!profile.mods[1].enabled);
     }
 
     #[test]
@@ -945,7 +1015,8 @@ mod tests {
             true,
         )];
 
-        let (to_install, revert) = incremental_update(false, installs, &mut profile).unwrap();
+        let (to_install, revert) =
+            incremental_update(&ImportOptions::default(), installs, &mut profile).unwrap();
 
         assert!(profile.mods.is_empty());
         let mut removed: Vec<_> = revert
@@ -984,12 +1055,80 @@ mod tests {
             true,
         )];
 
-        let (to_install, revert) = incremental_update(true, installs, &mut profile).unwrap();
+        let (to_install, revert) = incremental_update(
+            &ImportOptions::default().merge(true),
+            installs,
+            &mut profile,
+        )
+        .unwrap();
 
         // both Dup entries survive untouched and nothing is scheduled
         assert_eq!(profile.mods.len(), 3);
         assert!(revert.removed.is_empty());
         assert!(revert.toggled.is_empty());
         assert!(to_install.is_empty());
+    }
+
+    const CONFIG_DIRS: &[&str] = &["BepInEx/config"];
+
+    fn config_path(root: &Path, name: &str) -> PathBuf {
+        root.join("BepInEx").join("config").join(name)
+    }
+
+    fn write_config(root: &Path, name: &str, contents: &str) {
+        let path = config_path(root, name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn profile_import_removes_extra_config_by_default() {
+        let source = tempdir().unwrap();
+        let destination = tempdir().unwrap();
+        write_config(source.path(), "baseline.cfg", "new baseline");
+        write_config(destination.path(), "baseline.cfg", "old baseline");
+        write_config(destination.path(), "greylist.cfg", "player settings");
+
+        import_config(
+            destination.path(),
+            source.path(),
+            CONFIG_DIRS,
+            |_| true,
+            &ImportOptions::default(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(config_path(destination.path(), "baseline.cfg")).unwrap(),
+            "new baseline"
+        );
+        assert!(!config_path(destination.path(), "greylist.cfg").exists());
+    }
+
+    #[test]
+    fn merged_profile_import_preserves_extra_config() {
+        let source = tempdir().unwrap();
+        let destination = tempdir().unwrap();
+        write_config(source.path(), "baseline.cfg", "new baseline");
+        write_config(destination.path(), "baseline.cfg", "old baseline");
+        write_config(destination.path(), "greylist.cfg", "player settings");
+
+        import_config(
+            destination.path(),
+            source.path(),
+            CONFIG_DIRS,
+            |_| true,
+            &ImportOptions::default().merge(true),
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(config_path(destination.path(), "baseline.cfg")).unwrap(),
+            "new baseline"
+        );
+        assert_eq!(
+            fs::read_to_string(config_path(destination.path(), "greylist.cfg")).unwrap(),
+            "player settings"
+        );
     }
 }

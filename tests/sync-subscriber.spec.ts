@@ -196,3 +196,20 @@ for (const account of ['subscriber', 'publisher']) {
 		});
 	});
 }
+
+test('a subscriber can choose to keep their own mods, and the publisher is not asked', async ({
+	page
+}) => {
+	const dialog = await openSync(page);
+	const keepMods = dialog.getByRole('checkbox', { name: 'Keep my own mods' });
+	await expect(keepMods).not.toBeChecked();
+	await keepMods.click();
+	await expect(keepMods).toBeChecked();
+	expect((await calls(page, 'set_sync_preserve_extras')).map((call: any) => call.args)).toEqual([
+		{ preserveExtras: true, profileId: 1 }
+	]);
+
+	const publisher = await openSync(page, '&authUser');
+	await expect(publisher.getByRole('button', { name: 'Refresh' })).toBeVisible();
+	await expect(publisher.getByRole('checkbox', { name: 'Keep my own mods' })).toHaveCount(0);
+});

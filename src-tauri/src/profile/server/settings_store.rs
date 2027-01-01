@@ -4,12 +4,17 @@
 use serde::Deserialize;
 use tauri::AppHandle;
 
-use super::state::DeployedMods;
 use super::{
+    config::ProfileServerSettings,
     secrets::{ServerSecret, ServerSecrets},
-    settings::{ProfileServerSettings, RemoteServerSettings, TransportSettings},
 };
-use crate::state::ManagerExt;
+use crate::{
+    profile::server_sync::{
+        settings::{RemoteServerSettings, TransportSettings},
+        state::DeployedMods,
+    },
+    state::ManagerExt,
+};
 
 /// Settings + optional credentials, saved together from the settings
 /// page. Empty credential fields leave stored credentials untouched;
@@ -200,7 +205,7 @@ mod tests {
 
     #[test]
     fn forgetting_one_remote_credential_leaves_all_others() {
-        use super::super::settings::{RemoteAuthentication, RemoteProtocol};
+        use crate::profile::server_sync::settings::{RemoteAuthentication, RemoteProtocol};
 
         // SFTP password auth clears only the SFTP password.
         let secrets = fully_stocked_secrets();

@@ -202,7 +202,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::{ProgressReporter, SyncOperation, SyncPhase};
-    use crate::profile::server::plan::DeploySelection;
+    use crate::profile::server_sync::plan::DeploySelection;
 
     #[test]
     fn mods_only_operations_have_no_config_phases() {

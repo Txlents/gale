@@ -79,15 +79,15 @@ Entry3 = Easy
 # Acceptable value range: From 0 to 10
 Entry4 = 5
 
-## Multiplier for a carts content weight. E.g. set to 0 to ignore a cart's content weight
-# Setting type: Single
-# Default value: NaN
-ContentMassMultiplier = NaN
-
 ## This is entry 5
 # Setting type: Double
 # Default value: 2
 Entry5 = 3.13
+
+## This is entry 6
+# Setting type: Single
+# Default value:
+Value = ∞
 
 OrphanedEntry = Hi!
 
@@ -164,26 +164,23 @@ fn test_file() -> File {
                         }),
                     ),
                     EntryKind::normal(
-                        "ContentMassMultiplier",
-                        "Multiplier for a carts content weight. E.g. set to 0 to ignore a cart's content weight",
-                        Some(Value::Single(Num {
-                            value: f32::NAN,
+                        "Entry5",
+                        "This is entry 5",
+                        Some(Value::Double(Num {
+                            value: Float(2.0),
                             range: None,
                         })),
-                        Value::Single(Num {
-                            value: f32::NAN,
+                        Value::Double(Num {
+                            value: Float(3.13),
                             range: None,
                         }),
                     ),
                     EntryKind::normal(
-                        "Entry5",
-                        "This is entry 5",
-                        Some(Value::Double(Num {
-                            value: 2.0,
-                            range: None,
-                        })),
-                        Value::Double(Num {
-                            value: 3.13,
+                        "Value",
+                        "This is entry 6",
+                        None,
+                        Value::Single(Num {
+                            value: Float(f32::INFINITY),
                             range: None,
                         }),
                     ),
@@ -206,23 +203,8 @@ fn check_to_string() {
 
 #[test]
 fn check_from_string() {
-    let mut left = de::from_reader(TEST_STR.as_bytes()).unwrap();
-    let mut right = test_file();
-
-    // NaN is unequal to itself. Check its semantic value before comparing
-    // the rest of the parsed document, including its type and range.
-    for file in [&mut left, &mut right] {
-        let EntryKind::Normal(entry) = &mut file.sections[1].entries[1] else {
-            panic!("expected the floating-point entry");
-        };
-        for value in [&mut entry.value, entry.default_value.as_mut().unwrap()] {
-            let Value::Single(number) = value else {
-                panic!("expected Single");
-            };
-            assert!(number.value.is_nan());
-            number.value = 0.0;
-        }
-    }
+    let left = de::from_reader(TEST_STR.as_bytes()).unwrap();
+    let right = test_file();
 
     assert_eq!(left, right);
 }

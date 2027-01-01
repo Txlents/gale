@@ -14,7 +14,7 @@ use super::{
     CONNECT_TIMEOUT, ConnectionTestResult, IO_TIMEOUT, Reached, ReaderConnector, RemoteEntry,
     RemoteOps, Retrieve, connect_socket, connector_for, inaccessible_directory,
 };
-use crate::profile::server::{
+use crate::profile::server_sync::{
     paths::RemotePath,
     settings::{RemoteAuthentication, TransportSettings},
 };

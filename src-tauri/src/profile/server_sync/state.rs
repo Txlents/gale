@@ -326,7 +326,7 @@ mod tests {
     use super::*;
     use crate::{
         game::mod_loader::{ModLoader, ModLoaderKind},
-        profile::server::{paths::RemotePathBuf, remote::memory::MemoryRemote},
+        profile::server_sync::{paths::RemotePathBuf, remote::memory::MemoryRemote},
     };
 
     const STATE_PATH: &str = "/srv/.gale-server-state.json";

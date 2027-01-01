@@ -11,16 +11,18 @@ use super::{
     host::{self, HostControl},
     plan::DeploySelection,
     progress::{ProgressReporter, SyncOperation},
-    secrets::{ServerSecret, ServerSecrets},
     service::{Connector, DeployService},
     settings::{HostSettings, RestartPolicy, TransportSettings},
-    settings_store,
     spec::DeploymentSpec,
     state::{DeployedMods, OperationRecord},
 };
 use crate::{
     profile::{
         export::ConfigPath,
+        server::{
+            secrets::{ServerSecret, ServerSecrets},
+            settings_store,
+        },
         sync::{self, ConfigUpdatePolicy},
     },
     state::ManagerExt,

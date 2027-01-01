@@ -79,8 +79,8 @@ impl PackageInstaller for BepinexInstaller {
         Ok(())
     }
 
-    fn installed_paths(&self, profile_mod: &ProfileMod, profile: &Profile) -> Result<Vec<PathBuf>> {
-        scan(profile, &profile_mod.full_name())
+    fn installed_paths(&self, package_name: &str, profile: &Profile) -> Result<Vec<PathBuf>> {
+        scan(profile, package_name)
     }
 
     fn mod_dir(&self, package_name: &str, profile: &Profile) -> Option<PathBuf> {

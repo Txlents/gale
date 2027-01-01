@@ -81,9 +81,7 @@ impl ManagedGame {
         let game_dir =
             locate_game_dir(self.game, prefs).context("failed to locate game directory")?;
 
-        let profile = self.active_profile();
-
-        if let Err(err) = self.copy_required_files(&game_dir, &profile.path) {
+        if !vanilla && let Err(err) = self.copy_required_files(&game_dir) {
             warn!("failed to copy required files to game directory: {:#}", err);
         }
 
@@ -134,12 +132,9 @@ impl ManagedGame {
         }
         .unwrap_or_else(|| find_executable(game_dir).map(Command::new))?;
 
+        self.apply_mod_loader_args(&mut command, game_dir, platform, vanilla)?;
+
         let profile = self.active_profile();
-
-        if !vanilla {
-            self.apply_mod_loader_args(&mut command, game_dir, platform, &profile.path)?;
-        }
-
         custom_args::add_args(&mut command, game_custom_args)?;
         custom_args::add_args(&mut command, &profile.custom_args)?;
 
@@ -150,7 +145,7 @@ impl ManagedGame {
         Ok((launch_mode, command))
     }
 
-    pub fn copy_required_files(&self, game_dir: &Path, profile_dir: &Path) -> Result<()> {
+    pub fn copy_required_files(&self, game_dir: &Path) -> Result<()> {
         const INCLUDE_DIRS: [&str; 2] = ["doorstop_libs", "dotnet"];
         const EXCLUDES: [&str; 2] = ["profile.json", "mods.yml"];
 
@@ -161,7 +156,9 @@ impl ManagedGame {
             target_dir.display()
         );
 
-        let entries = profile_dir
+        let entries = self
+            .active_profile()
+            .path
             .read_dir()?
             .filter_map(std::result::Result::ok)
             .filter(|entry| {
@@ -201,23 +198,23 @@ impl ManagedGame {
         command: &mut Command,
         target_dir: &Path,
         platform: Option<Platform>,
-        profile_dir: &Path,
+        vanilla: bool,
     ) -> Result<()> {
         #[cfg(target_os = "linux")]
-        let is_proton = {
+        let is_proton = !vanilla && {
             let is_proton = linux::is_proton(target_dir).unwrap_or_else(|err| {
-                warn!("failed to determine if target uses Proton: {err:#}");
+                warn!("failed to determine if game uses proton: {:#}", err);
                 false
             });
 
             if is_proton && let Some(proxy_dll) = self.game.mod_loader.proxy_dll() {
                 command.env("WINEDLLOVERRIDES", format!("{proxy_dll}=n,b"));
 
-                if matches!(platform, Some(Platform::Steam))
-                    && let Some(steam) = &self.game.platforms.steam
+                if let Some(steam) = &self.game.platforms.steam
+                    && matches!(platform, Some(Platform::Steam))
                     && let Err(err) = linux::ensure_wine_override(steam.id, proxy_dll, target_dir)
                 {
-                    warn!("failed to ensure wine dll override: {err:#}");
+                    warn!("failed to ensure wine dll override: {:#}", err);
                 }
             }
 
@@ -228,10 +225,11 @@ impl ManagedGame {
         let is_proton = false;
 
         if is_proton {
-            info!("target appears to be running under Proton");
+            info!("game appears to be running under proton, using proton launch method");
         }
 
-        let mut ctx = mod_loader::ArgsContext::new(command, profile_dir, is_proton);
+        let profile = self.active_profile();
+        let mut ctx = mod_loader::ArgsContext::new(command, &profile.path, is_proton, vanilla);
 
         ctx.add_args(&self.game.mod_loader)
     }

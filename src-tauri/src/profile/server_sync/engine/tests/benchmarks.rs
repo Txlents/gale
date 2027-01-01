@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::profile::{
     install::cache,
-    server::{
+    server_sync::{
         progress::SyncPhase,
         remote::fake_ftp::{FakeFtp, Options},
         service::{Connector, DeployService},
@@ -268,7 +268,8 @@ impl Fixture {
             ProgressReporter::new("benchmark".to_owned(), operation, selection, move |event| {
                 let mut phases = sink.lock().unwrap();
                 if phases.phase != event.phase
-                    || event.status == crate::profile::server::progress::ProgressStatus::Succeeded
+                    || event.status
+                        == crate::profile::server_sync::progress::ProgressStatus::Succeeded
                 {
                     let elapsed = phases.last.elapsed().as_secs_f64() * 1000.0;
                     let key = serde_json::to_value(phases.phase)
@@ -389,7 +390,7 @@ struct DelayedSource {
     peak: std::sync::atomic::AtomicUsize,
 }
 
-impl crate::profile::server::stage::PayloadSource for DelayedSource {
+impl crate::profile::server_sync::stage::PayloadSource for DelayedSource {
     fn stage<'a>(
         &'a self,
         ident: &'a crate::thunderstore::VersionIdent,
@@ -418,7 +419,7 @@ async fn benchmark_package_waits(
         peak: Default::default(),
     };
     let started = Instant::now();
-    let desired = crate::profile::server::stage::stage_publication(
+    let desired = crate::profile::server_sync::stage::stage_publication(
         publication,
         &source,
         &fixture.service.spec,

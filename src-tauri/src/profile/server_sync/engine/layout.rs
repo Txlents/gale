@@ -2,7 +2,7 @@
 
 use eyre::{Context, Result};
 
-use crate::profile::server::{
+use crate::profile::server_sync::{
     paths::{DeployPath, RemotePath, RemotePathBuf},
     plan::RemoteLayout,
     remote::RemoteOps,

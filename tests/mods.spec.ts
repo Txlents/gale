@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 test('unknown-mod uninstall requests every unknown UUID', async ({ page }) => {
 	await page.goto('/tests/mods/');
@@ -270,4 +270,48 @@ test('repeated Pull live clicks share the in-flight request', async ({ page }) =
 			)
 		)
 		.toBe(1);
+});
+
+const forceRemoved = (page: Page) =>
+	page.evaluate(
+		() =>
+			(window as any).calls.find((call: any) => call.cmd === 'force_remove_mods')?.args.uuids ??
+			null
+	);
+
+test('a subscriber who keeps their own mods can change only those', async ({ page }) => {
+	await page.goto('/tests/mods/?subscriber=ownMods');
+	const row = (name: string) => page.locator('div[role=button]').filter({ hasText: name }).last();
+
+	await expect(row('DualSourceMod').getByRole('switch')).toBeDisabled();
+	await row('LocalMod').getByRole('switch').click();
+	await expect
+		.poll(() =>
+			page.evaluate(() =>
+				(window as any).calls
+					.filter((call: any) => call.cmd === 'toggle_mod')
+					.map((call: any) => call.args.uuid)
+			)
+		)
+		.toEqual(['00000000-0000-0000-0000-000000000002']);
+
+	// Of the two unknown mods, only the one the owner didn't publish is theirs.
+	await page.getByRole('button', { name: 'Details', exact: true }).click();
+	await page.getByRole('button', { name: 'Uninstall', exact: true }).click();
+	await expect.poll(() => forceRemoved(page)).toEqual(['00000000-0000-0000-0000-000000000003']);
+});
+
+test('a subscriber can install mods only after choosing to keep their own', async ({ page }) => {
+	await page.goto('/tests/mods/?browse&subscriber');
+	await page.locator('div[role=button]').filter({ hasText: 'DualSourceMod' }).click();
+	await expect(page.getByRole('button', { name: 'Profile locked', exact: true })).toBeDisabled();
+
+	await page.goto('/tests/mods/?browse&subscriber=ownMods');
+	await page.locator('div[role=button]').filter({ hasText: 'DualSourceMod' }).click();
+	await expect(page.getByRole('button', { name: 'Install', exact: true })).toBeEnabled();
+
+	// a running server still locks the profile
+	await page.goto('/tests/mods/?browse&subscriber=ownMods&locked');
+	await page.locator('div[role=button]').filter({ hasText: 'DualSourceMod' }).click();
+	await expect(page.getByRole('button', { name: 'Profile locked', exact: true })).toBeDisabled();
 });

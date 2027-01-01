@@ -29,6 +29,7 @@ pub mod import;
 pub mod install;
 pub mod launch;
 pub mod server;
+pub mod server_sync;
 pub mod sync;
 pub mod update;
 
@@ -78,7 +79,7 @@ pub struct Profile {
     pub modpack: Option<ModpackArgs>,
     pub sync: Option<sync::SyncProfileData>,
     pub custom_args: String,
-    pub server_settings: Option<server::settings::ProfileServerSettings>,
+    pub server_settings: Option<server::config::ProfileServerSettings>,
     pub missing: bool,
     pub excluded_export_files: HashSet<PathBuf>,
 }
@@ -522,14 +523,14 @@ impl Profile {
 
     fn server_update_pending(&self) -> Option<bool> {
         let settings = self.server_settings.as_ref()?;
-        if settings.location != server::settings::ServerLocation::Remote {
+        if settings.location != server::config::ServerLocation::Remote {
             return None;
         }
         let deployed = settings.deployed_mods.as_ref()?;
         let published = self.sync.as_ref()?.latest_mods()?;
         Some(match deployed {
-            server::state::DeployedMods::Incomplete => true,
-            server::state::DeployedMods::Revision { revision } => revision != published,
+            server_sync::state::DeployedMods::Incomplete => true,
+            server_sync::state::DeployedMods::Revision { revision } => revision != published,
         })
     }
 

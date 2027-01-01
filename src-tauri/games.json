@@ -165,6 +165,7 @@
 	{
 		"name": "R.E.P.O.",
 		"slug": "repo",
+		"r2dirName": "REPO",
 		"popular": true,
 		"modLoader": {
 			"name": "BepInEx"
@@ -177,6 +178,7 @@
 	},
 	{
 		"name": "ROUNDS",
+		"r2dirName": "ROUNDS",
 		"popular": true,
 		"modLoader": {
 			"name": "BepInEx"
@@ -203,7 +205,8 @@
 			"epicGames": {
 				"identifier": "4b3dcc5723454a47a9112d8fe8fd5f5c"
 			}
-		}
+		},
+		"backends": ["Thunderstore"]
 	},
 	{
 		"name": "Titanfall 2: Northstar",
@@ -240,6 +243,16 @@
 			"xboxStore": {
 				"identifier": "CoffeeStainStudios.Valheim"
 			}
+		},
+		"dedicatedServer": {
+			"platforms": {
+				"steam": {
+					"id": 896660
+				}
+			},
+			"defaultPort": 2456,
+			"clientOnlyCategories": ["Client-side"],
+			"serverCategories": ["Server-side"]
 		},
 		"backends": ["Thunderstore", "Hexium"]
 	},
@@ -302,6 +315,18 @@
 		"platforms": {
 			"steam": {
 				"id": 2773280
+			}
+		}
+	},
+	{
+		"name": "ASKA",
+		"slug": "aska",
+		"modLoader": {
+			"name": "BepInEx"
+		},
+		"platforms": {
+			"steam": {
+				"id": 1898300
 			}
 		}
 	},
@@ -752,6 +777,18 @@
 		}
 	},
 	{
+		"name": "Casualties: Unknown",
+		"slug": "casualties-unknown",
+		"modLoader": {
+			"name": "BepInEx"
+		},
+		"platforms": {
+			"steam": {
+				"id": 4576490
+			}
+		}
+	},
+	{
 		"name": "Cats are Liquid - A Better Place",
 		"slug": "cats-are-liquid",
 		"modLoader": {
@@ -1060,6 +1097,19 @@
 		}
 	},
 	{
+		"name": "Emberville",
+		"slug": "emberville",
+		"modLoader": {
+			"name": "BepInEx"
+		},
+		"platforms": {
+			"steam": {
+				"id": 2295170
+			}
+		},
+		"backends": ["Hexium"]
+	},
+	{
 		"name": "Enter the Gungeon",
 		"modLoader": {
 			"name": "BepInEx"
@@ -1275,6 +1325,18 @@
 		}
 	},
 	{
+		"name": "Graveyard Keeper 2",
+		"slug": "graveyard-keeper-2",
+		"modLoader": {
+			"name": "BepInEx"
+		},
+		"platforms": {
+			"steam": {
+				"id": 4358690
+			}
+		}
+	},
+	{
 		"name": "Green Hell VR",
 		"modLoader": {
 			"name": "BepInEx",
@@ -1308,6 +1370,18 @@
 		"platforms": {
 			"steam": {
 				"id": 3400930
+			}
+		}
+	},
+	{
+		"name": "HANDS OVER",
+		"slug": "hands-over",
+		"modLoader": {
+			"name": "BepInEx"
+		},
+		"platforms": {
+			"steam": {
+				"id": 4661070
 			}
 		}
 	},
@@ -1443,6 +1517,18 @@
 		"platforms": {
 			"steam": {
 				"id": 1876590
+			}
+		}
+	},
+	{
+		"name": "In Falsus",
+		"slug": "in-falsus",
+		"modLoader": {
+			"name": "BepInEx"
+		},
+		"platforms": {
+			"steam": {
+				"id": 3971950
 			}
 		}
 	},
@@ -1822,6 +1908,18 @@
 		}
 	},
 	{
+		"name": "Nivalis Nights",
+		"slug": "nivalis-nights",
+		"modLoader": {
+			"name": "BepInEx"
+		},
+		"platforms": {
+			"steam": {
+				"id": 1488490
+			}
+		}
+	},
+	{
 		"name": "Odd Remedy",
 		"slug": "odd-remedy",
 		"modLoader": {
@@ -1855,7 +1953,8 @@
 			"steam": {
 				"id": 3707400
 			}
-		}
+		},
+		"backends": ["Thunderstore", "Hexium"]
 	},
 	{
 		"name": "Ostranauts",
@@ -2177,6 +2276,18 @@
 		}
 	},
 	{
+		"name": "Rhythm Doctor",
+		"slug": "rhythm-doctor",
+		"modLoader": {
+			"name": "BepInEx"
+		},
+		"platforms": {
+			"steam": {
+				"id": 774181
+			}
+		}
+	},
+	{
 		"name": "Risk Of Rain Returns",
 		"modLoader": {
 			"name": "ReturnOfModding",
@@ -2268,6 +2379,30 @@
 		"platforms": {
 			"steam": {
 				"id": 1764530
+			}
+		}
+	},
+	{
+		"name": "Saturnalia",
+		"slug": "saturnalia",
+		"modLoader": {
+			"name": "BepInEx"
+		},
+		"platforms": {
+			"steam": {
+				"id": 916350
+			}
+		}
+	},
+	{
+		"name": "Scam With Your Friends",
+		"slug": "scam-with-your-friends",
+		"modLoader": {
+			"name": "BepInEx"
+		},
+		"platforms": {
+			"steam": {
+				"id": 4954910
 			}
 		}
 	},
@@ -2365,6 +2500,19 @@
 		}
 	},
 	{
+		"name": "Slip & Skid",
+		"slug": "slip-skid",
+		"modLoader": {
+			"name": "BepInEx",
+			"packageName": "SlipSkid_Modding-BepInExPack_SlipSkid"
+		},
+		"platforms": {
+			"steam": {
+				"id": 2651350
+			}
+		}
+	},
+	{
 		"name": "Slipstream: Rogue Space",
 		"slug": "slipstream-rogue-space",
 		"modLoader": {
@@ -2457,6 +2605,18 @@
 		"platforms": {
 			"steam": {
 				"id": 1330000
+			}
+		}
+	},
+	{
+		"name": "Stonewards",
+		"slug": "stonewards",
+		"modLoader": {
+			"name": "BepInEx"
+		},
+		"platforms": {
+			"steam": {
+				"id": 4502710
 			}
 		}
 	},
@@ -3064,5 +3224,18 @@
 				"id": 3121110
 			}
 		}
+	},
+	{
+		"name": "over the hill",
+		"slug": "over-the-hill",
+		"modLoader": {
+			"name": "MelonLoader"
+		},
+		"platforms": {
+			"steam": {
+				"id": 2929250
+			}
+		},
+		"backends": ["Hexium"]
 	}
 ]

@@ -71,6 +71,10 @@ export type SyncProfileInfo = {
 	syncedAt: string;
 	updatedAt: string;
 	missing: boolean;
+	preserveExtras: boolean;
+	/// Full names of the published mods, or `null` before the first update
+	/// that recorded them.
+	syncedMods: string[] | null;
 };
 
 export type ListedSyncProfile = {
@@ -341,19 +345,27 @@ export type HostSettings = {
 	datHostUsername: string;
 };
 
-export type RemoteServerSettings = {
-	transport: TransportSettings;
+export type RemoteServerSettings = TransportSettings & {
 	hostControl: HostSettings;
 };
 
-export type ProfileServerSettings = {
-	location: ServerLocation;
+export type GameServerSettings = {
+	type: 'valheim';
 	serverName: string;
 	world: string;
 	port: number;
 	publicServer: boolean;
 	crossplay: boolean;
+};
+
+export type LocalServerSettings = {
+	game: GameServerSettings;
 	extraArgs: string;
+};
+
+export type ProfileServerSettings = {
+	location: ServerLocation;
+	local: LocalServerSettings;
 	remote: RemoteServerSettings;
 	syncDialog?: SyncDialogPreferences;
 };
@@ -635,9 +647,15 @@ export type R2ImportData = {
 };
 
 export type ImportOptions = {
-	importAll?: boolean;
+	config?: ImportConfigOption;
 	merge?: boolean;
 };
+
+export enum ImportConfigOption {
+	All = 'All',
+	Safe = 'Safe',
+	None = 'None'
+}
 
 export type UploadSubmissionResult = {
 	hidden?: boolean;

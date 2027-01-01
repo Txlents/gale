@@ -112,6 +112,6 @@ jobs:
           for run in $(seq 20); do
             echo "::group::run $run"
             cargo test --manifest-path src-tauri/Cargo.toml --lib -- \
-              profile::server::remote::ftp:: profile::server::engine::tests::ftp:: || exit 1
+              profile::server_sync::remote::ftp:: profile::server_sync::engine::tests::ftp:: || exit 1
             echo "::endgroup::"
           done

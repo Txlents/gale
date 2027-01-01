@@ -171,6 +171,7 @@ impl ModLoader<'static> {
                     Subdir::separated("ModManager", "UserData/ModManager"),
                     Subdir::tracked("MelonLoader", "MelonLoader"),
                     Subdir::tracked("Libs", "MelonLoader/Libs"),
+                    Subdir::tracked("UserData", "UserData"),
                 ];
                 const IGNORED: &[&str] = &["manifest.json", "icon.png", "README.md"];
 
@@ -237,7 +238,7 @@ impl ModLoader<'static> {
             }
 
             (true, ModLoaderKind::Lovely {}) => {
-                const FILES: &[&str] = &["version.dll"];
+                const FILES: &[&str] = &["version.dll", "winmm.dll"];
 
                 Box::new(ExtractInstaller::new(FILES, FlattenTopLevel::No))
             }
@@ -260,7 +261,7 @@ impl ModLoader<'static> {
 
     pub fn proxy_dll(&'static self) -> Option<&'static str> {
         match &self.kind {
-            ModLoaderKind::BepInEx { .. } => Some("winhttp"),
+            ModLoaderKind::BepInEx { .. } | ModLoaderKind::BepisLoader { .. } => Some("winhttp"),
             ModLoaderKind::GDWeave {} => Some("winmm"),
             ModLoaderKind::Shimloader {} => Some("dwmapi"),
             ModLoaderKind::ReturnOfModding { files } => Some(files[0]),

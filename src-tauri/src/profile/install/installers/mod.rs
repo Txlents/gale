@@ -41,11 +41,8 @@ pub trait PackageInstaller {
     ///
     /// This enumerates the same paths that `uninstall` would remove. Disabled
     /// (`.old`) variants of file entries are handled by the caller.
-    fn installed_paths(&self, profile_mod: &ProfileMod, profile: &Profile) -> Result<Vec<PathBuf>> {
-        Ok(self
-            .mod_dir(&profile_mod.full_name(), profile)
-            .into_iter()
-            .collect())
+    fn installed_paths(&self, package_name: &str, profile: &Profile) -> Result<Vec<PathBuf>> {
+        Ok(self.mod_dir(package_name, profile).into_iter().collect())
     }
 
     fn mod_dir(&self, _package_name: &str, _profile: &Profile) -> Option<PathBuf> {

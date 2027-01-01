@@ -568,6 +568,8 @@ pub(super) async fn create_profile(app: &AppHandle, profile_id: i64) -> Result<S
             missing: false,
             published: Some(state),
             applied: None,
+            preserve_extras: false,
+            synced_mods: None,
         });
         profile.save(app, true)
     };
@@ -1080,6 +1082,8 @@ mod tests {
             missing: false,
             published: None,
             applied: None,
+            preserve_extras: false,
+            synced_mods: None,
         };
 
         assert!(needs_reconcile(&data, now, dir.path()).unwrap());

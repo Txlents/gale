@@ -175,7 +175,7 @@ pub(super) fn backup_removed_mod(
     let mod_revert_dir = revert_dir(&profile.path).join(package_uuid.to_string());
 
     let mut paths = Vec::new();
-    for path in installer.installed_paths(&profile_mod, profile)? {
+    for path in installer.installed_paths(&full_name, profile)? {
         // disabled files live under a `.old` suffix; move both variants if present
         for candidate in [path.clone(), with_old_extension(&path)] {
             if fs::symlink_metadata(&candidate).is_err() {
@@ -402,7 +402,7 @@ pub(super) fn replacement_paths(installs: &[ModInstall], profile: &Profile) -> H
         let installer = profile.game.mod_loader.installer_for(&full_name);
 
         let installed = installer
-            .installed_paths(&profile_mod, profile)
+            .installed_paths(&profile_mod.full_name(), profile)
             .unwrap_or_else(|err| {
                 warn!(%full_name, "failed to enumerate replacement mod paths: {err:#}");
                 Vec::new()

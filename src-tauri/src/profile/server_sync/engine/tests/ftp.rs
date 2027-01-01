@@ -717,7 +717,7 @@ fn ftps_restricted_root_deploy_does_not_create_a_nested_loader_root() {
     let mut session = open_ftps(&server).unwrap();
     assert_eq!(
         session.layout,
-        crate::profile::server::plan::RemoteLayout::MirrorRoot
+        crate::profile::server_sync::plan::RemoteLayout::MirrorRoot
     );
     let deployment = deploy(
         &mut session,

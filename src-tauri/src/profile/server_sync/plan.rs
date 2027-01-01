@@ -207,7 +207,7 @@ pub struct PlanContext {
     /// Normalized description of the remote target (protocol, host, path).
     pub target: String,
     /// The restart behavior the operation will apply.
-    pub restart_policy: crate::profile::server::settings::RestartPolicy,
+    pub restart_policy: crate::profile::server_sync::settings::RestartPolicy,
 }
 
 /// What the remote actually looks like, gathered fresh for every plan.
@@ -758,7 +758,7 @@ mod tests {
             profile_id: "1".to_owned(),
             game: "valheim".to_owned(),
             target: "sftp://host:22/srv".to_owned(),
-            restart_policy: crate::profile::server::settings::RestartPolicy::Manual,
+            restart_policy: crate::profile::server_sync::settings::RestartPolicy::Manual,
         }
     }
 
@@ -854,7 +854,7 @@ mod tests {
         // phase must leave the whole payload alone.
         snapshot.state.files.insert(
             deploy("BepInEx/plugins/Old/Old.dll"),
-            crate::profile::server::state::OwnedFile {
+            crate::profile::server_sync::state::OwnedFile {
                 hash: hash_of(b"x"),
                 size: 1,
             },
@@ -928,7 +928,7 @@ mod tests {
         let mut snapshot = empty_snapshot();
         snapshot.state.files.insert(
             deploy("BepInEx/plugins/ModA/ModA.dll"),
-            crate::profile::server::state::OwnedFile {
+            crate::profile::server_sync::state::OwnedFile {
                 hash: staged_file.hash.clone(),
                 size: staged_file.size,
             },
@@ -1318,7 +1318,7 @@ mod tests {
         // approval. Changing behavior-relevant options after preview must
         // not reuse it.
         let mut context = context();
-        context.restart_policy = crate::profile::server::settings::RestartPolicy::Immediate;
+        context.restart_policy = crate::profile::server_sync::settings::RestartPolicy::Immediate;
         let restarted = build_plan(
             &fixture.publication(),
             &desired,
@@ -1330,7 +1330,7 @@ mod tests {
         .unwrap();
         assert_ne!(first.hash, restarted.hash);
 
-        context.restart_policy = crate::profile::server::settings::RestartPolicy::Manual;
+        context.restart_policy = crate::profile::server_sync::settings::RestartPolicy::Manual;
         context.profile_id = "2".to_owned();
         let other_profile = build_plan(
             &fixture.publication(),
@@ -1349,7 +1349,7 @@ mod tests {
         let owned = |path: &str| {
             (
                 deploy(path),
-                crate::profile::server::state::OwnedFile {
+                crate::profile::server_sync::state::OwnedFile {
                     hash: ContentHash::from_hash(blake3::hash(path.as_bytes())),
                     size: 1,
                 },

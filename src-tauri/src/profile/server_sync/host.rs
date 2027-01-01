@@ -188,7 +188,7 @@ pub fn from_settings(settings: &HostSettings, password: Option<&str>) -> Box<dyn
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::server::{
+    use crate::profile::server_sync::{
         engine::apply_restart_policy_reporting,
         plan::DeploySelection,
         progress::{ProgressReporter, SyncOperation},

@@ -10,24 +10,27 @@ let settings: unknown = params.has('unset')
 	? null
 	: {
 			location: params.has('local') ? 'local' : 'remote',
-			serverName: 'Test server',
-			world: 'Dedicated',
-			port: 2456,
-			publicServer: true,
-			crossplay: false,
-			extraArgs: '',
-			remote: {
-				transport: {
-					protocol: 'sftp',
-					host: 'example.test',
-					port: 22,
-					username: 'test-user',
-					serverDirectory: '/srv/server',
-					authentication: 'password',
-					privateKeyPath: '',
-					trustedHostKey: null,
-					trustedCertificate: null
+			local: {
+				game: {
+					type: 'valheim',
+					serverName: 'Test server',
+					world: 'Dedicated',
+					port: 2456,
+					publicServer: true,
+					crossplay: false
 				},
+				extraArgs: ''
+			},
+			remote: {
+				protocol: 'sftp',
+				host: 'example.test',
+				port: 22,
+				username: 'test-user',
+				serverDirectory: '/srv/server',
+				authentication: 'password',
+				privateKeyPath: '',
+				trustedHostKey: null,
+				trustedCertificate: null,
 				hostControl: {
 					provider: params.has('datHost') ? 'datHost' : 'none',
 					datHostServerId: params.has('datHost') ? 'server-1' : '',
@@ -52,6 +55,7 @@ let deployedPublication =
 	statusCase === 'pending' ? '2026-09-21T00:00:00Z' : '2026-09-22T00:00:00Z';
 let publicationRevision = '2026-09-22T00:00:00Z';
 let mockAuthExpired = false;
+let subscriberKeepsMods = false;
 const profileId = params.get('profile') ?? 'first';
 let activeId = 1;
 let subscriberSyncedAt = params.has('upToDate') ? publicationRevision : '2026-01-01T00:00:00Z';
@@ -310,7 +314,9 @@ mockIPC(async (cmd, args) => {
 								params.get('component') === 'sync' ? subscriberSyncedAt : '2026-01-01T00:00:00Z',
 							updatedAt:
 								params.get('component') === 'sync' ? subscriberUpdatedAt : '2026-09-22T00:00:00Z',
-							missing: false
+							missing: false,
+							preserveExtras: subscriberKeepsMods,
+							syncedMods: null
 						},
 						customArgs: '',
 						missing: false,
@@ -353,6 +359,12 @@ mockIPC(async (cmd, args) => {
 			return structuredClone(subscriberReview);
 		case 'fetch_sync_profile': {
 			subscriberUpdatedAt = publicationRevision;
+			const { default: profiles } = await import('$lib/state/profile.svelte');
+			await profiles.refresh();
+			return;
+		}
+		case 'set_sync_preserve_extras': {
+			subscriberKeepsMods = (args as any).preserveExtras;
 			const { default: profiles } = await import('$lib/state/profile.svelte');
 			await profiles.refresh();
 			return;
@@ -402,7 +414,7 @@ mockIPC(async (cmd, args) => {
 			// The second profile deploys to a host of its own.
 			if (callProfile === 2) {
 				const second = structuredClone(settings) as any;
-				second.remote.transport.host = 'second.example.test';
+				second.remote.host = 'second.example.test';
 				return second;
 			}
 			return settings;
@@ -434,7 +446,7 @@ mockIPC(async (cmd, args) => {
 		case 'test_remote_server_connection':
 			if (
 				presentedCertificate &&
-				(args as any).request.settings.transport.trustedCertificate !== presentedCertificate
+				(args as any).request.settings.trustedCertificate !== presentedCertificate
 			)
 				return { status: 'certificateUntrusted', fingerprint: presentedCertificate };
 			return { status: 'connected', encrypted: true };

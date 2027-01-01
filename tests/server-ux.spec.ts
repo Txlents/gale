@@ -29,8 +29,8 @@ test('local settings save includes the password and its remember choice', async 
 		gamePassword: 'test-game-password',
 		rememberGamePassword: true
 	});
-	expect(first.settings.serverName).toBe('Friends server');
-	expect(first.settings.world).toBe('Friends');
+	expect(first.settings.local.game.serverName).toBe('Friends server');
+	expect(first.settings.local.game.world).toBe('Friends');
 
 	await localTab.getByLabel('Remember password').uncheck();
 	await expect(localTab.getByText('With Remember password off,')).toBeVisible();
@@ -60,7 +60,7 @@ test('an unverifiable certificate is pinned only after its fingerprint is accept
 		page.evaluate(() =>
 			(window as any).calls
 				.filter((call: any) => call.cmd === 'test_remote_server_connection')
-				.map((call: any) => call.args.request.settings.transport.trustedCertificate)
+				.map((call: any) => call.args.request.settings.trustedCertificate)
 		);
 	const dialogs = () =>
 		page.evaluate(() =>
@@ -93,7 +93,7 @@ test('an unverifiable certificate is pinned only after its fingerprint is accept
 
 	await page.getByRole('button', { name: 'Save settings' }).click();
 	await expect
-		.poll(async () => (await lastSave(page))?.settings.remote.transport)
+		.poll(async () => (await lastSave(page))?.settings.remote)
 		.toMatchObject({
 			protocol: 'ftps',
 			trustedCertificate: fingerprint
@@ -116,7 +116,7 @@ test('connection tests run against unsaved input and Discard restores the loaded
 			(window as any).calls.find((call: any) => call.cmd === 'test_remote_server_connection').args
 				.request
 	);
-	expect(connectionTest.settings.transport.host).toBe('example.test');
+	expect(connectionTest.settings.host).toBe('example.test');
 	expect(connectionTest.password).toBe('test-remote-password');
 	expect(
 		await page.evaluate(() =>

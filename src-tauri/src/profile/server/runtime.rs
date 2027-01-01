@@ -1,11 +1,12 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use eyre::Result;
+use eyre::{OptionExt, Result};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
+use super::local::LocalServerProcess;
 use crate::{game::Game, state::ManagerExt};
 
 pub type SharedChild = Arc<Mutex<tokio::process::Child>>;
@@ -145,11 +146,42 @@ impl ServerRuntime {
     }
 }
 
+/// Registers a launched server, so its profile stays locked until it exits.
+///
+/// Call this under the manager lock `process` was launched under. Otherwise
+/// the profile could change before the lock is in place.
+pub fn start(app: &AppHandle, process: LocalServerProcess) -> Result<ServerStatus> {
+    let pid = process
+        .child
+        .id()
+        .ok_or_eyre("dedicated server process has no pid")?;
+    let child: SharedChild = Arc::new(Mutex::new(process.child));
+
+    let status = app.lock_server_runtime().register(
+        process.profile_id,
+        process.game,
+        process.server_dir,
+        pid,
+        child.clone(),
+    );
+    if status.is_err()
+        && let Ok(mut child) = child.try_lock()
+    {
+        let _ = child.start_kill();
+    }
+    let status = status?;
+
+    emit_status(app, &status);
+    watch(app.clone(), child, pid);
+
+    Ok(status)
+}
+
 /// Watches the server process and updates the runtime when it exits.
 ///
 /// Runs as a tokio task instead of a std thread. The child lock is only
 /// held for the non-blocking `try_wait` call, so `kill` can still proceed.
-pub fn watch(app: AppHandle, child: SharedChild, pid: u32) {
+fn watch(app: AppHandle, child: SharedChild, pid: u32) {
     tauri::async_runtime::spawn(async move {
         let status = loop {
             let status = {

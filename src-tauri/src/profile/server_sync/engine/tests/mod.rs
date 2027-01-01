@@ -8,7 +8,7 @@ use crate::{
     game::mod_loader::{ModLoader, ModLoaderKind},
     profile::{
         export::{ConfigPath, ModRevision, ProfileManifest, R2Mod},
-        server::{
+        server_sync::{
             host::{self, HostStatus},
             paths::{DeployPathBuf, RemotePathBuf},
             plan::{ConfigAction, ConfigDecision, FileSource, StagedFile, UploadKind},
@@ -1523,7 +1523,7 @@ mod ftp;
 
 #[test]
 fn preview_reports_multifile_hashing_and_config_reads_after_a_reconnect() {
-    use crate::profile::server::progress::{ProgressStatus, SyncPhase};
+    use crate::profile::server_sync::progress::{ProgressStatus, SyncPhase};
 
     let memory = remote();
     let mut fixture = mod_fixture();
@@ -1621,7 +1621,7 @@ fn preview_reports_multifile_hashing_and_config_reads_after_a_reconnect() {
 
 #[test]
 fn failed_preview_keeps_the_hashing_phase_and_last_path() {
-    use crate::profile::server::progress::{ProgressStatus, SyncPhase};
+    use crate::profile::server_sync::progress::{ProgressStatus, SyncPhase};
 
     let memory = remote();
     let path = deploy_path("BepInEx/plugins/Author-ModA/broken.dll");
@@ -1677,7 +1677,7 @@ fn failed_preview_keeps_the_hashing_phase_and_last_path() {
 
 #[tokio::test]
 async fn deploy_reports_revalidation_mutations_bytes_and_completion() {
-    use crate::profile::server::progress::{ProgressStatus, SyncPhase};
+    use crate::profile::server_sync::progress::{ProgressStatus, SyncPhase};
 
     let memory = remote();
     let old = deploy_path("BepInEx/plugins/Old/old.dll");

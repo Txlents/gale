@@ -174,7 +174,7 @@ mod tests {
             return;
         }
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "profile::server::remote::ftps_verifier::tests::ftps_config_builds_without_a_process_default_provider"])
+            .args(["--exact", "profile::server_sync::remote::ftps_verifier::tests::ftps_config_builds_without_a_process_default_provider"])
             .env(CHILD_ENV, "1").output().unwrap();
         assert!(
             output.status.success(),
