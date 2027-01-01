@@ -5,6 +5,7 @@
 
 pub mod commands;
 
+pub(crate) mod client_only;
 pub(crate) mod engine;
 pub(crate) mod host;
 pub(crate) mod operation;

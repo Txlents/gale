@@ -547,3 +547,41 @@ test('leaving the config workflow returns the shared preview to mods', async ({ 
 	await sharedPreview.click();
 	expect(await lastSelection(page, 'preview_server_sync')).toEqual(modsOnlySelection);
 });
+
+test('choosing to deploy a client-only mod needs a new preview', async ({ page }) => {
+	await page.goto('/tests/dialog/?status=pending&clientMods=1');
+	const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
+	const preview = remoteTab.getByRole('button', { name: 'Preview', exact: true });
+	const deploy = remoteTab.getByRole('button', { name: 'Deploy', exact: true });
+	await preview.click();
+	await remoteTab.getByText('Client-only mods (1 of 3 skipped)').click();
+	await expect(remoteTab.getByText('Needed by A-Content')).toBeVisible();
+	await expect(remoteTab.getByRole('button', { name: /A-Library/ })).toHaveCount(0);
+	await expect(deploy).toBeEnabled();
+
+	await remoteTab.getByRole('button', { name: 'Deploy anyway A-Hud' }).click();
+	await expect(deploy).toBeDisabled();
+	await expect(remoteTab.getByText('Client-only mods (0 of 3 skipped)')).toBeVisible();
+
+	await preview.click();
+	await expect(deploy).toBeEnabled();
+	await remoteTab.getByRole('button', { name: "Don't deploy A-Camera" }).click();
+	await expect(deploy).toBeDisabled();
+	expect(
+		await page.evaluate(() =>
+			(window as any).calls
+				.filter((call: any) => call.cmd === 'set_client_mod_deployment')
+				.map((call: any) => call.args)
+		)
+	).toEqual([
+		{ name: 'A-Hud', deploy: true },
+		{ name: 'A-Camera', deploy: false }
+	]);
+
+	// A choice that could not be saved leaves the list as it was.
+	await preview.click();
+	await page.evaluate(() => (window as any).fail('set_client_mod_deployment'));
+	await remoteTab.getByRole('button', { name: 'Deploy anyway A-Camera' }).click();
+	await expect(remoteTab.getByRole('button', { name: 'Deploy anyway A-Camera' })).toBeEnabled();
+	await expect(deploy).toBeEnabled();
+});

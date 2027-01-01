@@ -8,11 +8,11 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, command};
 
 use super::{
-    engine::{DeploymentResult, Preview, RestartResult},
+    engine::{DeploymentResult, RestartResult},
     operation,
     remote::{self, ConnectionTestResult},
     remote_sync::{
-        DeployRequest, PolicyRequest, PreviewRequest, RemoteSync, ServerStateSummary,
+        DeployRequest, PolicyRequest, PreviewRequest, RemoteSync, ServerStateSummary, SyncPreview,
         remote_credential,
     },
     settings::{RemoteServerSettings, TransportSettings},
@@ -145,7 +145,7 @@ fn credential_missing(
 pub async fn preview_server_sync(
     request: ServerSyncRequest<PreviewRequest>,
     app: AppHandle,
-) -> Result<Preview> {
+) -> Result<SyncPreview> {
     ensure_no_pending_installs(&app)?;
     let sync = RemoteSync::for_active_profile(&app, &request.password)?;
     Ok(sync.preview(request.operation).await?)

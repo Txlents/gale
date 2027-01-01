@@ -55,9 +55,10 @@ pub(crate) fn persist_settings(
 
     let remote = settings.remote.clone();
     update_settings_for(app, profile_id, |stored| {
-        // A settings page opened earlier must not overwrite newer Sync-dialog
-        // defaults. That dedicated command owns this client-local field.
+        // A settings page opened earlier must not overwrite newer choices.
+        // Dedicated commands own these client-local fields.
         settings.sync_dialog = std::mem::take(&mut stored.sync_dialog);
+        settings.client_mods = std::mem::take(&mut stored.client_mods);
         settings.deployed_mods = stored
             .deployed_mods
             .take()

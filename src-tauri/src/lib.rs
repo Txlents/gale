@@ -193,6 +193,7 @@ pub fn run(context: tauri::Context) {
             profile::server::commands::get_saved_server_credentials,
             profile::server::commands::get_sync_dialog_preferences,
             profile::server::commands::set_sync_dialog_preferences,
+            profile::server::commands::set_client_mod_deployment,
             profile::server::commands::set_dedicated_server_settings,
             profile::server_sync::commands::test_remote_server_connection,
             profile::server_sync::commands::get_server_sync_status,

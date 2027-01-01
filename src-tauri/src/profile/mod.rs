@@ -116,7 +116,7 @@ pub struct ThunderstoreMod {
 
 /// Identifies the folder a mod installs into. Compared case-insensitively because
 /// two entries whose names differ only in case still collide on Windows.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ModKey(String);
 
 impl ModKey {

@@ -126,6 +126,7 @@ export class RemoteSync {
 	loadingPreferences = $state(false);
 	savingPreferences = $state(false);
 	savingPolicy = $state(false);
+	savingClientMod = $state(false);
 	mounted = $state(false);
 	#unlisten: UnlistenFn | null = null;
 
@@ -133,6 +134,7 @@ export class RemoteSync {
 		this.previewing ||
 			this.deploying ||
 			this.savingPolicy ||
+			this.savingClientMod ||
 			this.savingPreferences ||
 			this.acknowledgingRestart ||
 			this.restarting
@@ -445,6 +447,25 @@ export class RemoteSync {
 		} finally {
 			delete this.policyOverrides[path];
 			this.savingPolicy = false;
+		}
+	}
+
+	/// Remembers whether a client-only mod goes on the server. Other mods may
+	/// depend on it, so only the next preview knows the full effect.
+	async setClientMod(name: string, deploy: boolean) {
+		this.savingClientMod = true;
+		try {
+			await api.profile.server.setClientModDeployment(name, deploy);
+			this.approvedInput = '';
+			const mod = this.preview?.clientOnlyMods.find((mod) => mod.name === name);
+			if (mod) mod.deploy = deploy;
+		} catch (error) {
+			await message(error instanceof Error ? error.message : String(error), {
+				title: m.serverPage_title(),
+				kind: 'error'
+			});
+		} finally {
+			this.savingClientMod = false;
 		}
 	}
 

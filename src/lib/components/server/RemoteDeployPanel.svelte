@@ -20,6 +20,7 @@
 	const settingsDirty = $derived(!form.hasSavedSettings || form.settingsChanged);
 	/// Nothing published means there is nothing to preview or deploy.
 	const noPublication = $derived(sync.status != null && sync.status.publicationRevision == null);
+	const clientOnlyMods = $derived(sync.preview?.clientOnlyMods ?? []);
 </script>
 
 {#if noPublication}
@@ -65,6 +66,51 @@
 		{/if}
 		{#if sync.preview.plan.uploads.length > 0 || sync.preview.plan.removals.length > 0}
 			<InfoBox type="info" class="mt-3">{m.serverSync_willRestart()}</InfoBox>
+		{/if}
+
+		{#if clientOnlyMods.length > 0}
+			<details class="mt-3">
+				<summary class="text-primary-700 dark:text-primary-300 cursor-pointer font-medium">
+					{m.serverSync_clientMods({
+						skipped: clientOnlyMods.filter((mod) => !mod.deploy).length,
+						count: clientOnlyMods.length
+					})}
+				</summary>
+				<p class="text-primary-600 dark:text-primary-300 mt-2 text-sm">
+					{m.serverSync_clientModsHelp()}
+				</p>
+				<ul
+					class="border-primary-300 dark:border-primary-600 bg-primary-50 dark:bg-primary-900 mt-2 max-h-64 overflow-auto rounded-lg border p-3 text-sm"
+				>
+					{#each clientOnlyMods as mod (mod.name)}
+						<li class="flex min-h-10 items-center gap-3 py-1">
+							<span class="text-primary-700 dark:text-primary-300 min-w-0 grow wrap-anywhere">
+								{mod.name}
+							</span>
+							<span class="text-primary-500 shrink-0">
+								{mod.requiredBy
+									? m.serverSync_clientModNeeded({ name: mod.requiredBy })
+									: mod.deploy
+										? m.serverSync_clientModDeployed()
+										: m.serverSync_clientModSkipped()}
+							</span>
+							{#if !mod.requiredBy}
+								{@const action = mod.deploy
+									? m.serverSync_clientModSkip()
+									: m.serverSync_clientModDeploy()}
+								<Button
+									color="primary"
+									disabled={sync.busy}
+									aria-label={`${action} ${mod.name}`}
+									onclick={() => sync.setClientMod(mod.name, !mod.deploy)}
+								>
+									{action}
+								</Button>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			</details>
 		{/if}
 
 		{#if sync.preview.plan.configEntries.length > 0}
