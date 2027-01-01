@@ -360,6 +360,7 @@ mockIPC(async (cmd, args) => {
 				}
 			];
 		case 'push_sync_profile':
+			publicationRevision = '2026-09-23T00:00:00Z';
 			return;
 		case 'get_config_files':
 			return [];

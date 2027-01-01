@@ -358,6 +358,32 @@ export class RemoteSync {
 		};
 	}
 
+	/// Publishing first and then failing to reach the server would leave
+	/// everyone who updates ahead of it, so this is checked before publishing.
+	async canPublish(): Promise<boolean> {
+		let reason = '';
+		try {
+			await this.loadStatus();
+			if (this.status?.server) return true;
+			reason = this.status?.warnings.join('\n') ?? '';
+		} catch (error) {
+			reason = error instanceof Error ? error.message : String(error);
+		}
+		await message([m.serverSync_publishUnavailable(), reason].filter(Boolean).join('\n\n'), {
+			title: m.serverSync_publishAndDeploy(),
+			kind: 'error'
+		});
+		return false;
+	}
+
+	/// Previews the mods that were just published. Does nothing if the user
+	/// has left the page or switched profiles since.
+	async previewPublished() {
+		if (!this.mounted || this.busy) return;
+		await this.#preview('mods');
+		void this.loadStatus({ silent: true });
+	}
+
 	previewConfigs() {
 		return this.#preview('configs');
 	}
