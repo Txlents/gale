@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.27.0 (2027-01-01)
 
 **If you use the Worker on this PC, uninstall it from Gale 1.26.2 before you update:** go to Dedicated server > Remote server > Deployment and select **Uninstall**. Later versions can't remove it, and it could keep deploying on its own.
 
