@@ -5,6 +5,9 @@
 	import InfoBox from '$lib/components/ui/InfoBox.svelte';
 	import DeploymentStats from './DeploymentStats.svelte';
 	import ServerSyncOperationProgress from './ServerSyncOperationProgress.svelte';
+	import SyncPublishDialog from '$lib/components/dialogs/SyncPublishDialog.svelte';
+	import auth from '$lib/state/auth.svelte';
+	import profiles from '$lib/state/profile.svelte';
 	import type { RestartPolicy } from '$lib/types';
 	import type { SyncConfigUpdatePolicy } from '$lib/types';
 	import { m } from '$lib/paraglide/messages';
@@ -21,6 +24,24 @@
 	/// Nothing published means there is nothing to preview or deploy.
 	const noPublication = $derived(sync.status != null && sync.status.publicationRevision == null);
 	const clientOnlyMods = $derived(sync.preview?.clientOnlyMods ?? []);
+	const isPublisher = $derived.by(() => {
+		const published = profiles.active?.sync;
+		return (
+			published != null && !published.missing && published.owner.discordId === auth.user?.discordId
+		);
+	});
+
+	let publishOpen = $state(false);
+	/// Fixed when the dialog opens. A profile switch while it publishes
+	/// must not preview the other profile.
+	let publishing = $state.raw<{ profileId: number; sync: RemoteSync } | null>(null);
+
+	function openPublish() {
+		const profileId = profiles.active?.id;
+		if (profileId === undefined) return;
+		publishing = { profileId, sync };
+		publishOpen = true;
+	}
 </script>
 
 {#if noPublication}
@@ -328,6 +349,16 @@
 		/>
 	</div>
 	<div class="ml-auto flex flex-wrap items-center gap-2">
+		{#if isPublisher && sync.activeScope === 'mods'}
+			<Button
+				color="primary"
+				icon="mdi:cloud-sync"
+				disabled={sync.busy || settingsDirty}
+				onclick={openPublish}
+			>
+				{m.serverSync_publishAndDeploy()}
+			</Button>
+		{/if}
 		<Button
 			icon="mdi:cloud-search"
 			loading={sync.previewingScope !== null && sync.previewingScope === sync.activeScope}
@@ -371,3 +402,14 @@
 		{/if}
 	</div>
 </details>
+
+{#if publishing}
+	{@const target = publishing}
+	<SyncPublishDialog
+		bind:open={publishOpen}
+		profileId={target.profileId}
+		submitLabel={m.serverSync_publishAndPreview()}
+		beforePublish={() => target.sync.canPublish()}
+		onPublished={() => target.sync.previewPublished()}
+	/>
+{/if}

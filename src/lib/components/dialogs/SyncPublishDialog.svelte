@@ -16,12 +16,21 @@
 	type Props = {
 		open: boolean;
 		profileId: number;
+		submitLabel?: string;
+		/// Runs first. Nothing is published when it returns false.
+		beforePublish?: () => Promise<boolean>;
 		onPublished: () => void;
 	};
 
 	type Mode = 'mods' | 'config' | 'both';
 
-	let { open = $bindable(), profileId, onPublished }: Props = $props();
+	let {
+		open = $bindable(),
+		profileId,
+		submitLabel = m.syncPublishDialog_submit(),
+		beforePublish,
+		onPublished
+	}: Props = $props();
 
 	let mode: Mode = $state('both');
 	let files: SyncConfigFileInfo[] = $state([]);
@@ -96,6 +105,8 @@
 	async function publish() {
 		loading = true;
 		try {
+			if (beforePublish && !(await beforePublish())) return;
+
 			let publishMode: SyncPublishMode =
 				mode === 'mods'
 					? { kind: 'mods' }
@@ -218,7 +229,7 @@
 			disabled={mode === 'config' && selected.size === 0}
 			icon="mdi:cloud-upload"
 		>
-			{m.syncPublishDialog_submit()}
+			{submitLabel}
 		</Button>
 	</div>
 </Dialog>

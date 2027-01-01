@@ -243,11 +243,7 @@ impl ConfigCache {
         let Ok(modified) = metadata.modified() else {
             return true;
         };
-        if modified > curr_file.read_time {
-            return true;
-        }
-
-        false
+        modified > curr_file.read_time
     }
 
     fn clear_removed_files(&mut self, profile: &Path) {

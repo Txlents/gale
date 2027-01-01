@@ -585,3 +585,63 @@ test('choosing to deploy a client-only mod needs a new preview', async ({ page }
 	await expect(remoteTab.getByRole('button', { name: 'Deploy anyway A-Camera' })).toBeEnabled();
 	await expect(deploy).toBeEnabled();
 });
+
+const commands = (page: Page) =>
+	page.evaluate(() => (window as any).calls.map((call: any) => call.cmd) as string[]);
+
+async function publishAndPreview(page: Page) {
+	await page
+		.getByRole('tabpanel', { name: 'Remote server' })
+		.getByRole('button', { name: 'Publish and deploy' })
+		.click();
+	await page
+		.getByRole('dialog', { name: 'Publish update' })
+		.getByRole('button', { name: 'Publish and preview' })
+		.click();
+}
+
+test('Publish and deploy publishes, previews the mods, and waits for Deploy', async ({ page }) => {
+	await page.goto('/tests/dialog/?status=upToDate&authUser=1');
+	const remoteTab = page.getByRole('tabpanel', { name: 'Remote server' });
+	await publishAndPreview(page);
+
+	await expect(remoteTab.getByText('File changes (3)')).toBeVisible();
+	await expect(remoteTab.getByText('Server update available. Preview the changes.')).toBeVisible();
+	expect(await lastSelection(page, 'preview_server_sync')).toEqual(modsOnlySelection);
+	const sent = await commands(page);
+	expect(sent.indexOf('push_sync_profile')).toBeGreaterThan(-1);
+	expect(sent.indexOf('preview_server_sync')).toBeGreaterThan(sent.indexOf('push_sync_profile'));
+	expect(sent).not.toContain('deploy_server_sync');
+
+	await remoteTab.getByRole('button', { name: 'Deploy', exact: true }).click();
+	await expect(remoteTab.getByText('Server is up to date')).toBeVisible();
+});
+
+test('Publish and deploy publishes nothing when the server cannot be read', async ({ page }) => {
+	await page.goto('/tests/dialog/?authUser=1');
+	await publishAndPreview(page);
+
+	const shown = () =>
+		page.evaluate(
+			() =>
+				(window as any).calls.findLast((call: any) => call.cmd === 'plugin:dialog|message')?.args
+					.message
+		);
+	await expect.poll(shown).toContain("Gale couldn't read the server, so nothing was published.");
+	await expect(page.getByRole('button', { name: 'Publish and preview' })).toBeEnabled();
+	expect(await commands(page)).not.toContain('push_sync_profile');
+});
+
+test('switching profiles while publishing previews neither profile', async ({ page }) => {
+	await page.goto('/tests/dialog/?status=upToDate&authUser=1');
+	await page.evaluate(() => (window as any).hold('push_sync_profile'));
+	await publishAndPreview(page);
+	await expect.poll(() => commands(page)).toContain('push_sync_profile');
+
+	await page.keyboard.press('Escape');
+	await page.evaluate(() => (window as any).switchProfile(2));
+	await expect(page.getByText("This profile hasn't been published yet.")).toBeVisible();
+	await page.evaluate(() => (window as any).release());
+	await expect(page.getByText('Published update to synced profile.')).toBeVisible();
+	expect(await commands(page)).not.toContain('preview_server_sync');
+});
