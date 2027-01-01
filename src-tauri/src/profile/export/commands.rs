@@ -275,13 +275,9 @@ pub fn generate_changelog(mut args: ModpackArgs, all: bool, app: AppHandle) -> R
 
 #[command]
 pub fn list_export_files(app: AppHandle) -> Result<Vec<ExportFile>> {
-    let mut manager = app.lock_manager();
-    let profile = manager.active_profile_mut();
-
-    super::refresh_excluded_export_files(profile)?;
-    profile.save(&app, false)?;
-
-    let files = super::list_export_files(profile).collect::<eyre::Result<Vec<_>>>()?;
+    let manager = app.lock_manager();
+    let files =
+        super::list_export_files(manager.active_profile()).collect::<eyre::Result<Vec<_>>>()?;
 
     Ok(files)
 }
@@ -291,7 +287,7 @@ pub fn set_excluded_export_files(app: AppHandle, excluded_files: HashSet<PathBuf
     let mut manager = app.lock_manager();
     let profile = manager.active_profile_mut();
 
-    profile.excluded_export_files = excluded_files;
+    super::set_excluded_export_files(profile, excluded_files);
     profile.save(&app, false)?;
 
     Ok(())

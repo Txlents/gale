@@ -433,6 +433,7 @@ mod tests {
         let db = Db::new(
             conn,
             keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default())),
+            |_| Ok(crate::profile::server::secrets::in_memory_secrets()),
         );
         let old = AuthCredentials {
             user: User {

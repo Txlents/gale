@@ -70,10 +70,10 @@ pub async fn clear_download_cache(soft: bool, app: AppHandle) -> Result<u64> {
 
 #[command]
 pub fn get_download_size(mod_ref: ModId, app: AppHandle) -> Result<u64> {
-    let prefs = app.lock_prefs();
     let manager = app.lock_manager();
     let thunderstore = app.lock_thunderstore();
     let queue = app.install_queue().lock();
+    let prefs = app.lock_prefs();
 
     let size = super::total_download_size(
         mod_ref.borrow(&thunderstore)?,

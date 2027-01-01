@@ -61,6 +61,8 @@ pub fn setup() -> Result<()> {
         .with_target("h2", Level::INFO)
         .with_target("reqwest::retry", Level::DEBUG)
         .with_target("rustls", Level::INFO)
+        // logs every command at TRACE, including the one with the password
+        .with_target("suppaftp", Level::DEBUG)
         .with_default(Level::TRACE);
 
     let subscriber = Registry::default()

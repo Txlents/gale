@@ -30,9 +30,9 @@ pub(super) fn clear(path: PathBuf) -> Result<()> {
 }
 
 pub(super) fn prepare_soft_clear(app: AppHandle) -> Result<Vec<PathBuf>> {
-    let prefs = app.lock_prefs();
     let manager = app.lock_manager();
     let thunderstore = app.lock_thunderstore();
+    let prefs = app.lock_prefs();
     let root = prefs.cache_dir();
 
     let installed_mods = manager

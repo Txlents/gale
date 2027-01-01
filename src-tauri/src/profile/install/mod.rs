@@ -305,14 +305,26 @@ fn total_download_size(
 pub async fn handle_exit(app: AppHandle) {
     let install_queue = app.install_queue();
 
+    // an import that is only committing or rolling back needs no decision
+    if !install_queue.lock().is_idle() {
+        ask_about_installs(&app).await;
+    }
+
+    // an import outlives its last install: it still has to verify the result
+    // and either keep it or put the previous mods back
+    install_queue.wait_until_idle().await;
+    app.imports().close();
+    app.imports().wait().await;
+    process::exit(0);
+}
+
+async fn ask_about_installs(app: &AppHandle) {
     enum DialogDecision {
         Wait,
         Cancel,
     }
 
     let (dialog_tx, dialog_rx) = oneshot::channel();
-    // subscribe up here in case the installation finishes while the dialog is open
-    let wait_for_install = install_queue.wait_for_empty();
 
     app.dialog()
         .message("Gale is busy installing mods.")
@@ -338,12 +350,9 @@ pub async fn handle_exit(app: AppHandle) {
         }
         DialogDecision::Cancel => {
             warn!("cancelling installations");
-            install_queue.cancel_all();
+            app.install_queue().cancel_all();
         }
     }
-
-    wait_for_install.await;
-    process::exit(0);
 }
 
 /// Events sent to the frontend to keep track of installation progress.

@@ -14,7 +14,6 @@ pub async fn launch_game(app: AppHandle, vanilla: bool, args: Option<String>) ->
         sync::pull_profile(false, profile_id, &app).await?;
     }
 
-    let prefs = app.lock_prefs();
     let manager = app.lock_manager();
 
     // A vanilla launch leaves the profile's files alone.
@@ -24,15 +23,15 @@ pub async fn launch_game(app: AppHandle, vanilla: bool, args: Option<String>) ->
 
     manager
         .active_game()
-        .launch_with_args(vanilla, args, &prefs, &app)?;
+        .launch_with_args(vanilla, args, &app.lock_prefs(), &app)?;
 
     Ok(())
 }
 
 #[command]
 pub fn get_launch_args(app: AppHandle) -> Result<String> {
-    let prefs = app.lock_prefs();
     let manager = app.lock_manager();
+    let prefs = app.lock_prefs();
 
     let game = manager.active_game();
     let game_dir = super::locate_game_dir(game.game, &prefs)?;
@@ -45,8 +44,8 @@ pub fn get_launch_args(app: AppHandle) -> Result<String> {
 
 #[command]
 pub fn open_game_dir(app: AppHandle) -> Result<()> {
-    let prefs = app.lock_prefs();
     let manager = app.lock_manager();
+    let prefs = app.lock_prefs();
 
     let path = super::locate_game_dir(manager.active_game, &prefs)?;
     open::that_detached(path).context("failed to open directory")?;

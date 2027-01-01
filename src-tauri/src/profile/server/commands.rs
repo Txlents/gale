@@ -335,7 +335,6 @@ pub async fn launch_dedicated_server(
     )?;
 
     let (status, child, pid) = {
-        let prefs = app.lock_prefs();
         let manager = app.lock_manager();
         let (game, profile) = manager.profile_by_id(profile_id)?;
         let managed = manager
@@ -360,7 +359,13 @@ pub async fn launch_dedicated_server(
         if runtime.is_running() {
             return Err(eyre::eyre!("a Gale-managed dedicated server is already running").into());
         }
-        let process = local::launch(managed, profile, &settings.local, &password, &prefs)?;
+        let process = local::launch(
+            managed,
+            profile,
+            &settings.local,
+            &password,
+            &app.lock_prefs(),
+        )?;
         let pid = process
             .child
             .id()
@@ -395,8 +400,8 @@ pub fn open_dedicated_server_dir(app: AppHandle) -> Result<()> {
         Some(path) => path,
 
         None => {
-            let prefs = app.lock_prefs();
             let manager = app.lock_manager();
+            let prefs = app.lock_prefs();
             let game = manager.active_game();
 
             local::locate_server_dir(game, &prefs)?.0
@@ -737,7 +742,7 @@ pub async fn configure_worker(
 
 fn ensure_no_pending_installs(app: &AppHandle) -> eyre::Result<()> {
     ensure!(
-        !app.install_queue().lock().is_processing(),
+        app.install_queue().lock().is_idle(),
         "please wait for mod installations to finish before syncing the server"
     );
 

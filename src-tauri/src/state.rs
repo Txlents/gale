@@ -7,11 +7,13 @@ use eyre::{Context, Result};
 use http_cache_reqwest::{CACacheManager, CacheMode, HttpCache, HttpCacheOptions};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, command};
+use tokio_util::task::TaskTracker;
 use tracing::{error, info};
 
 use crate::{
     db::{self, Db},
     events::EventBuffer,
+    logger,
     prefs::Prefs,
     profile::{
         self, ModManager, install::queue::InstallQueue, server::runtime::ServerRuntime, sync,
@@ -19,6 +21,18 @@ use crate::{
     thunderstore::{self, Thunderstore},
 };
 
+/// Shared application state.
+///
+/// Code that holds more than one of the locks below must take them in this
+/// order, or two threads can wait on each other forever:
+///
+/// 1. `manager`
+/// 2. `thunderstore`
+/// 3. `install_queue`
+/// 4. `server_runtime`
+/// 5. `prefs`
+///
+/// Skipping a lock is fine; taking an earlier one afterwards is not.
 pub struct AppState {
     http: reqwest_middleware::ClientWithMiddleware,
     prefs: Mutex<Prefs>,
@@ -26,6 +40,7 @@ pub struct AppState {
     thunderstore: Mutex<Thunderstore>,
     db: Db,
     install_queue: Arc<InstallQueue>,
+    imports: TaskTracker,
     sync_auth: sync::auth::State,
     sync_socket: sync::socket::State,
     event_buffer: EventBuffer,
@@ -56,7 +71,14 @@ pub fn setup(app: &AppHandle) -> Result<()> {
 
     let (db, db_existed) = db::init().context("failed to init database")?;
 
-    let (data, mut prefs, creds, migrated) = db.read()?;
+    let (data, mut prefs, migrated) = db.read()?;
+
+    // a broken credential store must not take the mod manager down with it;
+    // the stored session is left alone so a later start can still use it
+    let (creds, auth_error) = match db.read_auth() {
+        Ok(creds) => (creds, None),
+        Err(err) => (None, Some(err)),
+    };
 
     prefs.init(&db, app).context("failed to init prefs")?;
 
@@ -72,12 +94,17 @@ pub fn setup(app: &AppHandle) -> Result<()> {
         sync_auth: sync::auth::State::new(creds),
         sync_socket: sync::socket::State::new(app.to_owned()),
         install_queue: InstallQueue::new(app.to_owned()),
+        imports: TaskTracker::new(),
         event_buffer: EventBuffer::new(app.to_owned()),
         is_first_run: !db_existed && !migrated,
         server_runtime: Mutex::new(ServerRuntime::default()),
     };
 
     app.manage(state);
+
+    if let Some(err) = auth_error {
+        logger::log_webview_err("Failed to restore your profile sync sign-in", err, app);
+    }
 
     thunderstore::start(app);
 
@@ -167,6 +194,12 @@ pub trait ManagerExt<R> {
 
     fn install_queue(&self) -> &InstallQueue {
         &self.app_state().install_queue
+    }
+
+    /// Tracks imports that have changed a profile but not yet committed or
+    /// rolled back, so exiting can wait for them.
+    fn imports(&self) -> &TaskTracker {
+        &self.app_state().imports
     }
 
     fn sync_auth(&self) -> &sync::auth::State {

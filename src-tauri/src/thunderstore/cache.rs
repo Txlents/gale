@@ -1,9 +1,4 @@
-use std::{
-    fmt::Display,
-    io::{BufWriter, Write},
-    path::PathBuf,
-    time::Instant,
-};
+use std::{fmt::Display, path::PathBuf, time::Instant};
 
 use chrono::{DateTime, Utc};
 use eyre::{Context, Result};
@@ -199,25 +194,8 @@ fn write_cached_packages<P: Serialize>(
     prefs: &Prefs,
     backend: Backend,
 ) -> Result<()> {
-    let path = cache_path(game, prefs, backend);
-    let directory = path
-        .parent()
-        .ok_or_else(|| eyre::eyre!("mod cache has no parent directory"))?;
-    let temporary =
-        tempfile::NamedTempFile::new_in(directory).context("failed to create mod cache")?;
-    {
-        let mut writer = BufWriter::new(temporary.as_file());
-        serde_json::to_writer(&mut writer, packages).context("failed to serialize mod cache")?;
-        writer.flush().context("failed to flush mod cache")?;
-    }
-    temporary
-        .as_file()
-        .sync_all()
-        .context("failed to sync mod cache")?;
-    temporary
-        .persist(&path)
-        .context("failed to replace mod cache")?;
-    Ok(())
+    util::fs::write_json_atomic(cache_path(game, prefs, backend), packages)
+        .context("failed to write mod cache")
 }
 
 fn cache_path(game: Game, prefs: &Prefs, backend: Backend) -> PathBuf {

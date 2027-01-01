@@ -7,7 +7,7 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use eyre::{Context, OptionExt, Result, bail, eyre};
+use eyre::{Context, OptionExt, Result, eyre};
 use futures_util::future;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use itertools::Itertools;
@@ -15,6 +15,7 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tempfile::tempdir;
+use tokio_util::task::task_tracker::TaskTrackerToken;
 use tracing::{debug, info, trace, warn};
 use uuid::Uuid;
 
@@ -39,7 +40,9 @@ mod revert;
 use super::{ModKey, Profile};
 pub use local::{import_local_mod, import_local_mod_base64};
 use revert::{ImportRevert, backup_removed_mod, replacement_paths, restore_after_failed_update};
-pub(crate) use revert::{clear_revert_dir, restore_imported_profile, revert_dir};
+pub(crate) use revert::{
+    commit_import, recover_interrupted_import, restore_imported_profile, revert_dir,
+};
 
 pub fn read_file_at_path(path: PathBuf, thunderstore: &Thunderstore) -> Result<ImportData> {
     let file = File::open(&path).fs_context("opening file", &path)?;
@@ -174,8 +177,11 @@ pub(super) struct ImportedProfile {
     pub game: Game,
     pub created: bool,
     /// Originals moved aside by `incremental_update`, kept until the caller
-    /// confirms the installed state. `None` for newly created profiles.
+    /// calls [`commit_import`]. `None` for newly created profiles.
     pub revert: Option<ImportRevert>,
+    /// Keeps Gale from exiting between the first change and the caller's
+    /// commit or rollback.
+    _in_progress: TaskTrackerToken,
 }
 
 /// Which profile a manifest import should target.
@@ -264,9 +270,6 @@ pub(super) async fn import_profile(
     .await
     {
         Ok(imported) => {
-            // the install succeeded; backed-up originals are no longer needed
-            clear_revert_dir(&imported.path);
-
             let excluded_files = {
                 let manager = app.lock_manager();
                 manager
@@ -276,15 +279,19 @@ pub(super) async fn import_profile(
                     .clone()
             };
 
-            match import_config(
-                &imported.path,
-                &data.path,
-                imported.game.mod_loader.mod_config_dirs(),
-                |path| !excluded_files.contains(path),
-                &options,
-            )
-            .context("error importing config")
-            {
+            // the install succeeded; backed-up originals are no longer needed
+            let committed = commit_import(&imported.path).and_then(|()| {
+                import_config(
+                    &imported.path,
+                    &data.path,
+                    imported.game.mod_loader.mod_config_dirs(),
+                    |path| !excluded_files.contains(path),
+                    &options,
+                )
+                .context("error importing config")
+            });
+
+            match committed {
                 Ok(()) => Ok(imported.id),
                 Err(err) => {
                     if imported.created {
@@ -327,6 +334,7 @@ fn prepare_import(
         ..
     } = manifest;
 
+    let in_progress = app.imports().token();
     let mut manager = app.lock_manager();
     let thunderstore = app.lock_thunderstore();
 
@@ -372,6 +380,7 @@ fn prepare_import(
                 game,
                 created: false,
                 revert: Some(revert),
+                _in_progress: in_progress,
             };
             profile.save(app, true)?;
 
@@ -411,6 +420,7 @@ fn prepare_import(
                 game: game.game,
                 created,
                 revert,
+                _in_progress: in_progress,
             };
             game.save(app)?;
 
@@ -421,12 +431,12 @@ fn prepare_import(
     Ok((to_install, imported))
 }
 
-/// Manifests without exclusions, such as sync publications, keep the
-/// profile's own export preferences.
+/// Adds the manifest's exclusions to the profile's own. An import never makes a
+/// file exportable that the user chose to keep private.
 fn apply_excluded_files(profile: &mut Profile, excluded_files: Option<HashSet<String>>) {
-    if let Some(excluded_files) = excluded_files {
-        profile.excluded_export_files = excluded_files.into_iter().map(PathBuf::from).collect();
-    }
+    profile
+        .excluded_export_files
+        .extend(excluded_files.into_iter().flatten().map(PathBuf::from));
 }
 
 pub(super) fn cleanup_failed_profile(profile_id: i64, app: &AppHandle) -> Result<()> {
@@ -483,6 +493,10 @@ fn incremental_update(
     installs: impl IntoIterator<Item = ModInstall>,
     profile: &mut Profile,
 ) -> Result<(Vec<ModInstall>, ImportRevert)> {
+    if recover_interrupted_import(profile)? {
+        warn!(profile = %profile.name, "undid an interrupted import before starting a new one");
+    }
+
     let current: Vec<(ModId, ModKey, bool)> = profile
         .thunderstore_mods()
         .map(|(ts_mod, enabled)| {
@@ -499,20 +513,7 @@ fn incremental_update(
         .map(|install| (install.mod_id().clone(), install))
         .collect();
 
-    let revert_dir = revert_dir(&profile.path);
-    if revert_dir.exists() {
-        if revert_dir.read_dir()?.next().is_none() {
-            fs::remove_dir(&revert_dir)?;
-        } else {
-            bail!(
-                "a previous sync import left backed-up mod files at {}; \
-                 inspect or remove it manually before retrying",
-                revert_dir.display()
-            );
-        }
-    }
-
-    let mut revert = ImportRevert::default();
+    let mut revert = ImportRevert::new(profile);
 
     // a name held by several entries is removed entirely and reinstalled from the
     // manifest — only when the manifest lists that name
@@ -549,28 +550,36 @@ fn incremental_update(
         }
     }
 
-    let to_toggle: Vec<Uuid> = kept
+    let to_toggle: Vec<(Uuid, bool)> = kept
         .iter()
         .filter(|(id, enabled)| {
             new_mods
                 .get(*id)
                 .is_some_and(|install| install.enabled() != **enabled)
         })
-        .map(|(id, _)| id.package_uuid)
+        .map(|(id, enabled)| (id.package_uuid, *enabled))
         .collect();
-    for uuid in to_toggle {
-        if let Err(err) = profile.force_toggle_mod(uuid) {
-            return Err(restore_after_failed_update(profile, revert, err));
-        }
-        revert.toggled.push(uuid);
-    }
 
     let to_install: Vec<ModInstall> = new_mods
         .into_values()
         .filter(|install| !kept.contains_key(install.mod_id()))
         .collect();
 
+    revert.toggled.clone_from(&to_toggle);
+    revert.installs = to_install
+        .iter()
+        .map(|install| install.mod_id().clone())
+        .collect();
     revert.replacement_paths = replacement_paths(&to_install, profile);
+    if let Err(err) = revert.save(&profile.path) {
+        return Err(restore_after_failed_update(profile, revert, err));
+    }
+
+    for (uuid, _) in to_toggle {
+        if let Err(err) = profile.force_toggle_mod(uuid) {
+            return Err(restore_after_failed_update(profile, revert, err));
+        }
+    }
 
     Ok((to_install, revert))
 }
@@ -702,14 +711,17 @@ mod tests {
     }
 
     #[test]
-    fn manifests_without_exclusions_keep_the_profiles_own() {
+    fn imports_never_drop_the_profiles_own_exclusions() {
         let dir = tempdir().unwrap();
         let mut profile = profile_at(dir.path(), Vec::new());
         let local = PathBuf::from("BepInEx/config/local.cfg");
         profile.excluded_export_files.insert(local.clone());
 
         apply_excluded_files(&mut profile, None);
-        assert_eq!(profile.excluded_export_files, HashSet::from([local]));
+        assert_eq!(
+            profile.excluded_export_files,
+            HashSet::from([local.clone()])
+        );
 
         apply_excluded_files(
             &mut profile,
@@ -717,7 +729,7 @@ mod tests {
         );
         assert_eq!(
             profile.excluded_export_files,
-            HashSet::from([PathBuf::from("BepInEx/config/shared.cfg")])
+            HashSet::from([local, PathBuf::from("BepInEx/config/shared.cfg")])
         );
     }
 
@@ -797,16 +809,17 @@ mod tests {
             .collect();
         removed.sort();
         assert_eq!(removed, vec![id_a1.package_uuid, id_b.package_uuid]);
-        assert_eq!(revert.toggled, vec![id_c.package_uuid]);
+        assert_eq!(revert.toggled, vec![(id_c.package_uuid, true)]);
 
         assert_eq!(to_install.len(), 1);
         assert_eq!(to_install[0].uuid(), id_a2.package_uuid);
     }
 
     #[test]
-    fn incremental_update_aborts_on_nonempty_revert_dir() {
+    fn incremental_update_aborts_on_backups_without_a_journal() {
         let dir = tempdir().unwrap();
-        let revert_dir = revert_dir(dir.path());
+        // where Gale 1.26 and older kept them
+        let revert_dir = dir.path().join("_state/revert");
         fs::create_dir_all(&revert_dir).unwrap();
         fs::write(revert_dir.join("leftover"), b"data").unwrap();
 

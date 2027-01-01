@@ -10,12 +10,15 @@ use include_dir::include_dir;
 use rusqlite::{OptionalExtension, params, types::Type as SqliteType};
 use rusqlite_migration::{MigrationDefinitionError, Migrations};
 use serde::de::DeserializeOwned;
-use tracing::{info, trace};
+use tracing::{info, trace, warn};
 use uuid::Uuid;
 
 use crate::{
     prefs::Prefs,
-    profile::{self, ManagedGame, ModManager, Profile, sync::auth::AuthCredentials},
+    profile::{
+        self, ManagedGame, ModManager, Profile, server::secrets::ServerSecrets,
+        sync::auth::AuthCredentials,
+    },
     util,
 };
 
@@ -28,7 +31,11 @@ pub const WAL_FILE_NAME: &str = "data.sqlite3-wal";
 pub struct Db {
     conn: Mutex<rusqlite::Connection>,
     auth: keyring::Entry,
+    server_secrets: OpenServerSecrets,
 }
+
+/// Opens a profile's saved server credentials.
+type OpenServerSecrets = fn(i64) -> Result<ServerSecrets>;
 
 pub fn init() -> Result<(Db, bool)> {
     let path = util::path::default_app_data_dir().join(FILE_NAME);
@@ -59,6 +66,7 @@ pub fn init() -> Result<(Db, bool)> {
         Db::new(
             conn,
             keyring::Entry::new("com.kesomannen.gale.sync", "session")?,
+            ServerSecrets::for_profile,
         ),
         existed,
     ))
@@ -138,10 +146,15 @@ pub struct SaveData {
 }
 
 impl Db {
-    pub(crate) fn new(conn: rusqlite::Connection, auth: keyring::Entry) -> Self {
+    pub(crate) fn new(
+        conn: rusqlite::Connection,
+        auth: keyring::Entry,
+        server_secrets: OpenServerSecrets,
+    ) -> Self {
         Self {
             conn: Mutex::new(conn),
             auth,
+            server_secrets,
         }
     }
 
@@ -249,11 +262,11 @@ impl Db {
         Ok(credentials)
     }
 
-    pub fn read(&self) -> Result<(SaveData, Prefs, Option<AuthCredentials>, bool)> {
+    pub fn read(&self) -> Result<(SaveData, Prefs, bool)> {
         if migrate::should_migrate() {
             let (data, prefs) = migrate::migrate().context("failed to migrate legacy save data")?;
 
-            return Ok((data, prefs, None, true));
+            return Ok((data, prefs, true));
         }
 
         let conn = self.conn();
@@ -342,9 +355,6 @@ impl Db {
             .context("failed to read prefs")?
             .unwrap_or_default();
 
-        drop(conn);
-        let auth_state = self.read_auth()?;
-
         Ok((
             SaveData {
                 manager,
@@ -352,7 +362,6 @@ impl Db {
                 profiles,
             },
             prefs,
-            auth_state,
             false,
         ))
     }
@@ -363,7 +372,20 @@ impl Db {
                 .execute([id])?;
 
             Ok(())
-        })
+        })?;
+        self.forget_server_secrets(id);
+        Ok(())
+    }
+
+    /// Removes the server credentials saved for a profile id. Ids are reused, so
+    /// anything left behind would be offered to the next profile that gets this one.
+    pub fn forget_server_secrets(&self, profile_id: i64) {
+        if let Err(err) = (self.server_secrets)(profile_id).and_then(|secrets| secrets.clear()) {
+            warn!(
+                profile_id,
+                "failed to remove saved server credentials: {err:#}"
+            );
+        }
     }
 
     pub fn save_all(&self, manager: &ModManager) -> Result<()> {
@@ -503,6 +525,10 @@ impl Db {
 #[cfg(test)]
 mod auth_security_tests {
     use super::*;
+    use crate::{
+        profile::server::secrets::{ServerSecret, in_memory_secrets, secrets_from},
+        test_support::CredentialStore,
+    };
     use keyring::{Entry, mock::MockCredential};
 
     fn credentials(refresh: &str) -> AuthCredentials {
@@ -520,6 +546,7 @@ mod auth_security_tests {
         let db = Db::new(
             conn,
             Entry::new_with_credential(Box::new(MockCredential::default())),
+            |_| Ok(in_memory_secrets()),
         );
         assert_eq!(
             db.conn()
@@ -563,6 +590,7 @@ mod auth_security_tests {
         let db = Db::new(
             conn,
             Entry::new_with_credential(Box::new(MockCredential::default())),
+            |_| Ok(in_memory_secrets()),
         );
         assert!(
             db.read_auth().is_err(),
@@ -600,6 +628,7 @@ mod auth_security_tests {
         let db = Db::new(
             conn,
             Entry::new_with_credential(Box::new(MockCredential::default())),
+            |_| Ok(in_memory_secrets()),
         );
         db.auth
             .get_credential()
@@ -668,6 +697,23 @@ mod auth_security_tests {
     }
 
     #[test]
+    fn deleting_a_profile_removes_its_saved_server_passwords() {
+        static SAVED: std::sync::LazyLock<CredentialStore> =
+            std::sync::LazyLock::new(CredentialStore::default);
+        let open = |_| Ok(secrets_from(|| SAVED.entry()));
+
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        run_migrations(&mut conn).unwrap();
+        let db = Db::new(conn, CredentialStore::default().entry(), open);
+        let secrets = open(1).unwrap();
+        secrets.set(ServerSecret::FtpPassword, "secret").unwrap();
+
+        db.delete_profile(1).unwrap();
+
+        assert!(!secrets.has(ServerSecret::FtpPassword).unwrap());
+    }
+
+    #[test]
     fn security_migration_preserves_sqlite_until_the_keyring_write_succeeds() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
@@ -679,7 +725,7 @@ mod auth_security_tests {
             .unwrap();
         let store = crate::test_support::CredentialStore::default();
         store.block_writes(true);
-        let db = Db::new(conn, store.entry());
+        let db = Db::new(conn, store.entry(), |_| Ok(in_memory_secrets()));
         assert!(db.read_auth().is_err());
         let preserved: String = db
             .conn()

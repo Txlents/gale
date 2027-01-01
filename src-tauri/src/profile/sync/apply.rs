@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use eyre::{Context, OptionExt, Result, bail, ensure};
+use eyre::{Context, OptionExt, Result, bail, ensure, eyre};
 use serde::Serialize;
 
 use super::{AppliedFile, AppliedState, ConfigUpdatePolicy, PendingConfigReason, archive};
@@ -657,10 +657,10 @@ where
             let advertised = latest
                 .config
                 .get(path)
-                .ok_or_eyre("selected config file is no longer published: {path}")?;
+                .ok_or_else(|| eyre!("selected config file is no longer published: {path}"))?;
             let file = config
                 .get(path)
-                .ok_or_eyre("selected config file is missing from the archive: {path}")?;
+                .ok_or_else(|| eyre!("selected config file is missing from the archive: {path}"))?;
             ensure!(
                 file.hash == advertised.hash,
                 "selected config file no longer matches the published revision: {path}"
@@ -717,11 +717,11 @@ pub(super) fn decline_selected(
             let advertised = latest
                 .config
                 .get(path)
-                .ok_or_eyre("selected config file is no longer published: {path}")?;
+                .ok_or_else(|| eyre!("selected config file is no longer published: {path}"))?;
             let reason = *state
                 .pending
                 .get(path)
-                .ok_or_eyre("config file is not pending review: {path}")?;
+                .ok_or_else(|| eyre!("config file is not pending review: {path}"))?;
             entries.push((path.clone(), advertised.hash.clone(), reason));
         }
     }

@@ -84,8 +84,26 @@ impl InstallQueue {
         Ok(())
     }
 
-    pub fn wait_for_empty(&'_ self) -> Notified<'_> {
-        self.notify_empty.notified()
+    /// Waits until nothing is installing or queued.
+    pub async fn wait_until_idle(&self) {
+        loop {
+            // subscribe before checking, or a wakeup in between would be lost
+            let emptied = self.notify_empty.notified();
+            if self.lock().is_idle() {
+                return;
+            }
+            emptied.await;
+        }
+    }
+
+    /// Waits until there is a batch to process.
+    async fn wait_for_push(&self) {
+        // subscribe before checking, or a batch pushed in between would sit in
+        // the queue until the next push
+        let pushed = self.notify_push.notified();
+        if self.lock().state.pending.is_empty() {
+            pushed.await;
+        }
     }
 
     /// Returns a future that resolves when any batch finishes processing.
@@ -148,9 +166,9 @@ pub struct InstallQueueLock<'a> {
 }
 
 impl InstallQueueLock<'_> {
-    /// Whether any mods are currently being installed.
-    pub fn is_processing(&self) -> bool {
-        self.state.processing.is_some()
+    /// Whether nothing is being installed or waiting to be.
+    pub fn is_idle(&self) -> bool {
+        self.state.processing.is_none() && self.state.pending.is_empty()
     }
 
     /// Whether any mods are queued for this installation on this profile.
@@ -449,7 +467,7 @@ impl InstallBatch {
 async fn handle_queue(queue: Arc<InstallQueue>, app: AppHandle) {
     // continously wait for new batches to be pushed and process them
     loop {
-        queue.notify_push.notified().await;
+        queue.wait_for_push().await;
         queue.cancel.store(false, Ordering::SeqCst);
 
         debug!("started processing batches");
@@ -983,6 +1001,31 @@ pub(crate) mod tests {
             },
             rx,
         )
+    }
+
+    #[test]
+    fn a_batch_pushed_while_the_worker_is_busy_is_not_forgotten() {
+        let queue = test_queue();
+        assert!(queue.wait_for_push().now_or_never().is_none());
+
+        // nobody is waiting, so this notification reaches no one
+        queue.lock().state.pending.push_back(batch(1).0);
+        queue.notify_push.notify_waiters();
+
+        assert!(queue.wait_for_push().now_or_never().is_some());
+    }
+
+    #[test]
+    fn waiting_for_idle_covers_queued_and_running_batches() {
+        let queue = test_queue();
+        queue.lock().state.pending.push_back(batch(1).0);
+        assert!(queue.wait_until_idle().now_or_never().is_none());
+
+        assert!(queue.lock().pop_next().is_some());
+        assert!(queue.wait_until_idle().now_or_never().is_none());
+
+        queue.lock().pop_next();
+        assert!(queue.wait_until_idle().now_or_never().is_some());
     }
 
     // Regression test for the final batch hang: `processing` only clears on the next `pop_next`,

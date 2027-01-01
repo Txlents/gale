@@ -306,6 +306,7 @@ impl ManagedGame {
         fs::create_dir_all(&path).fs_context("creating profile directory", &path)?;
 
         let id = db.next_profile_id()?;
+        db.forget_server_secrets(id);
 
         debug!(
             id,
@@ -442,15 +443,19 @@ impl ManagedGame {
             UseLinks::Yes,
         )
         .context("failed to copy profile directory")?;
+        // an unfinished import belongs to the original profile
+        import::commit_import(&new_profile.path)?;
 
         let mods = old_profile.mods.clone();
         let ignored_updates = old_profile.ignored_version_updates.clone();
         let custom_args = old_profile.custom_args.clone();
+        let excluded_export_files = old_profile.excluded_export_files.clone();
 
         let new_profile = self.active_profile_mut();
         new_profile.mods = mods;
         new_profile.ignored_version_updates = ignored_updates;
         new_profile.custom_args = custom_args;
+        new_profile.excluded_export_files = excluded_export_files;
 
         Ok(new_profile)
     }

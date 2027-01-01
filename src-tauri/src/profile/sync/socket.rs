@@ -181,8 +181,8 @@ fn handle_message(app: &AppHandle, message: ServerMessage) {
             info!("got sync profile update event for {}", metadata.id);
             let mut manager = app.lock_manager();
             for profile in sync_profiles_with_id(&mut manager, &metadata.id) {
-                profile.sync.as_mut().unwrap().observe_metadata(&metadata);
-                if let Err(err) = profile.save(app, true) {
+                let observed = profile.sync.as_mut().unwrap().observe_metadata(&metadata);
+                if let Err(err) = observed.and_then(|()| profile.save(app, true)) {
                     error!(?err, "failed to save sync profile update");
                 }
             }

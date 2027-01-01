@@ -131,17 +131,27 @@ impl ServerSecrets {
             Err(err) => Err(err).context("failed to remove credential"),
         }
     }
+
+    /// Removes every credential of the profile, reporting the first failure.
+    pub fn clear(&self) -> Result<()> {
+        ServerSecret::ALL
+            .into_iter()
+            .map(|secret| self.remove(secret))
+            .fold(Ok(()), Result::and)
+    }
 }
 
 #[cfg(test)]
 pub(crate) fn in_memory_secrets() -> ServerSecrets {
     use keyring::mock::MockCredential;
 
+    secrets_from(|| Entry::new_with_credential(Box::new(MockCredential::default())))
+}
+
+#[cfg(test)]
+pub(crate) fn secrets_from(entry: impl Fn() -> Entry) -> ServerSecrets {
     ServerSecrets {
-        entries: ServerSecret::ALL
-            .iter()
-            .map(|_| Entry::new_with_credential(Box::new(MockCredential::default())))
-            .collect(),
+        entries: ServerSecret::ALL.iter().map(|_| entry()).collect(),
     }
 }
 

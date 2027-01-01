@@ -715,15 +715,13 @@ pub struct ExportFile {
     pub included: bool,
 }
 
-fn refresh_excluded_export_files(profile: &mut Profile) -> Result<()> {
-    let config_files = find_config(&profile.path, profile.game.mod_loader.mod_config_dirs())
-        .collect::<HashSet<_>>();
-
-    profile
-        .excluded_export_files
-        .retain(|path| config_files.contains(path));
-
-    Ok(())
+/// Replaces the exclusions of the files that exist right now. A file that is
+/// missing can't be chosen, so its exclusion is kept for when it returns.
+fn set_excluded_export_files(profile: &mut Profile, excluded: HashSet<PathBuf>) {
+    for path in find_config(&profile.path, profile.game.mod_loader.mod_config_dirs()) {
+        profile.excluded_export_files.remove(&path);
+    }
+    profile.excluded_export_files.extend(excluded);
 }
 
 fn list_export_files(profile: &Profile) -> impl Iterator<Item = Result<ExportFile>> {
@@ -822,7 +820,10 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::profile::sync::archive::{self, SyncArchiveFormat};
+    use crate::profile::{
+        install::queue::tests as queue_tests,
+        sync::archive::{self, SyncArchiveFormat},
+    };
 
     fn r2_mod(
         name: &str,
@@ -857,6 +858,29 @@ mod tests {
             sync: None,
             excluded_files: Default::default(),
         }
+    }
+
+    #[test]
+    fn exclusions_survive_while_their_file_is_missing() {
+        let dir = tempdir().unwrap();
+        let config = dir.path().join("BepInEx/config");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("shared.cfg"), "").unwrap();
+        fs::write(config.join("private.cfg"), "").unwrap();
+        let missing = PathBuf::from("BepInEx/config/missing.cfg");
+        let private = PathBuf::from("BepInEx/config/private.cfg");
+        let shared = PathBuf::from("BepInEx/config/shared.cfg");
+
+        let mut profile = queue_tests::profile_at(dir.path().to_path_buf(), Vec::new());
+        profile.excluded_export_files = HashSet::from([missing.clone(), shared]);
+
+        // the dialog only lists existing files, so it can't send the missing one
+        set_excluded_export_files(&mut profile, HashSet::from([private.clone()]));
+
+        assert_eq!(
+            profile.excluded_export_files,
+            HashSet::from([missing, private])
+        );
     }
 
     #[test]

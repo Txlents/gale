@@ -95,7 +95,7 @@ fn event_handler(app: &AppHandle, event: RunEvent) {
         error!(%error, "failed to stop the install queue");
     }
     if let RunEvent::ExitRequested { api, .. } = event {
-        if !app.install_queue().lock().is_processing() {
+        if app.install_queue().lock().is_idle() && app.imports().is_empty() {
             return;
         }
 
