@@ -112,5 +112,10 @@ export const restartOwed = (password = '') =>
 export const setConfigPolicy = (path: string, policy: SyncConfigUpdatePolicy, password = '') =>
 	invoke('set_server_config_policy', { request: { path, policy, password } });
 
+/// Remembers whether to deploy a client-only mod. Takes effect in the next
+/// preview.
+export const setClientModDeployment = (name: string, deploy: boolean) =>
+	invoke('set_client_mod_deployment', { name, deploy });
+
 export const acknowledgeExternalRestart = (password = '') =>
 	invoke('acknowledge_external_server_restart', { request: { password } });

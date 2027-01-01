@@ -2,6 +2,7 @@ use eyre::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::profile::server_sync::{
+    client_only::ClientModChoices,
     settings::{RemoteServerSettings, SyncDialogPreferences},
     state::DeployedMods,
 };
@@ -38,6 +39,10 @@ pub struct ProfileServerSettings {
     /// The published mods the remote server was last seen running, from the
     /// last deployment or status check.
     pub deployed_mods: Option<DeployedMods>,
+
+    /// Whether to deploy a client-only mod, for the mods the user chose
+    /// differently. Like `sync_dialog`, never published.
+    pub client_mods: ClientModChoices,
 }
 
 /// Every shape `ProfileServerSettings` has been stored in. Up to 1.26.2 the
@@ -50,6 +55,7 @@ struct ProfileServerSettingsRepr {
     remote: RemoteServerSettings,
     sync_dialog: SyncDialogPreferences,
     deployed_mods: Option<DeployedMods>,
+    client_mods: ClientModChoices,
     #[serde(flatten)]
     flat_local: FlatLocalSettings,
 }
@@ -73,6 +79,7 @@ impl From<ProfileServerSettingsRepr> for ProfileServerSettings {
             remote: repr.remote,
             sync_dialog: repr.sync_dialog,
             deployed_mods: repr.deployed_mods,
+            client_mods: repr.client_mods,
         }
     }
 }
@@ -196,7 +203,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::profile::server_sync::settings::{HostProvider, RemoteProtocol, RestartPolicy};
+    use crate::profile::{
+        ModKey,
+        server_sync::settings::{HostProvider, RemoteProtocol, RestartPolicy},
+    };
 
     /// What 1.26.2 wrote: local fields at the top level, transport grouped,
     /// and settings for the Worker.
@@ -324,6 +334,18 @@ mod tests {
         for (key, value) in upstream["remote"].as_object().unwrap() {
             assert_eq!(&stored["remote"][key], value, "{key}");
         }
+    }
+
+    #[test]
+    fn client_mod_choices_can_be_read_back() {
+        let settings = ProfileServerSettings {
+            client_mods: [(ModKey::new("Author-Hud"), true)].into(),
+            ..Default::default()
+        };
+        let stored = serde_json::to_string(&settings).unwrap();
+
+        let read: ProfileServerSettings = serde_json::from_str(&stored).unwrap();
+        assert_eq!(read.client_mods, settings.client_mods);
     }
 
     #[test]

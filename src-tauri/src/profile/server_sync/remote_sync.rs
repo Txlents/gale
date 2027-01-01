@@ -2,11 +2,12 @@
 //! stored settings and credentials.
 
 use chrono::{DateTime, Utc};
-use eyre::{Context, OptionExt, Result};
+use eyre::{Context, OptionExt, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
 use super::{
+    client_only::{self, ClientModChoices, ClientOnlyMod},
     engine::{DeploymentResult, Preview, RestartResult, Session},
     host::{self, HostControl},
     plan::DeploySelection,
@@ -17,8 +18,9 @@ use super::{
     state::{DeployedMods, OperationRecord},
 };
 use crate::{
+    game::Game,
     profile::{
-        export::ConfigPath,
+        export::{ConfigPath, R2Mod},
         server::{
             secrets::{ServerSecret, ServerSecrets},
             settings_store,
@@ -55,6 +57,15 @@ pub struct PolicyRequest {
     pub policy: ConfigUpdatePolicy,
 }
 
+/// A preview with the client-only mods it found in the publication.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPreview {
+    #[serde(flatten)]
+    preview: Preview,
+    client_only_mods: Vec<ClientOnlyMod>,
+}
+
 /// The deployment state stored on the server, as the status panel shows it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,7 +90,9 @@ impl From<Session> for ServerStateSummary {
 pub(crate) struct RemoteSync {
     app: AppHandle,
     profile_id: i64,
+    game: Game,
     sync_id: Option<String>,
+    client_mods: ClientModChoices,
     host_control: HostSettings,
     service: DeployService,
 }
@@ -89,17 +102,20 @@ impl RemoteSync {
     pub(crate) fn for_active_profile(app: &AppHandle, password: &str) -> Result<Self> {
         let manager = app.lock_manager();
         let profile = manager.active_profile();
-        let settings = profile
+        let stored = profile
             .server_settings
             .as_ref()
-            .map(|settings| settings.remote.clone())
             .ok_or_eyre("the dedicated server has not been configured yet")?;
+        let client_mods = stored.client_mods.clone();
+        let settings = stored.remote.clone();
         let mod_loader = manager.active_mod_loader();
         let profile_id = profile.id;
 
         Ok(Self {
             app: app.clone(),
             profile_id,
+            game: manager.active_game,
+            client_mods,
             sync_id: profile.sync.as_ref().map(|sync| sync.id().to_owned()),
             host_control: settings.host_control,
             service: DeployService {
@@ -134,18 +150,25 @@ impl RemoteSync {
         Ok((summary, warnings))
     }
 
-    pub(crate) async fn preview(&self, request: PreviewRequest) -> Result<Preview> {
+    pub(crate) async fn preview(&self, request: PreviewRequest) -> Result<SyncPreview> {
         let mut progress =
             self.reporter(request.run_id, SyncOperation::Preview, &request.selection);
         let result = async {
-            self.service
+            let (publication, client_only_mods) =
+                self.server_publication(&request.selection).await?;
+            let preview = self
+                .service
                 .preview(
-                    self.publication().await?,
+                    publication,
                     request.selection,
                     request.restart_policy,
                     &mut progress,
                 )
-                .await
+                .await?;
+            Ok(SyncPreview {
+                preview,
+                client_only_mods,
+            })
         }
         .await;
         if result.is_err() {
@@ -159,7 +182,7 @@ impl RemoteSync {
     pub(crate) async fn deploy(&self, request: DeployRequest) -> Result<DeploymentResult> {
         let mut progress = self.reporter(request.run_id, SyncOperation::Deploy, &request.selection);
         let result = async {
-            let publication = self.publication().await?;
+            let (publication, _) = self.server_publication(&request.selection).await?;
             let host = self.host()?;
             self.service
                 .deploy(
@@ -229,6 +252,51 @@ impl RemoteSync {
         sync::fetch_publication(sync_id, &self.app)
             .await
             .context("failed to fetch the canonical publication")
+    }
+
+    /// The publication without the client-only mods that stay off the server,
+    /// and every client-only mod it has. Deploy decides again after Preview;
+    /// the plan hash refuses an approval that no longer matches.
+    async fn server_publication(
+        &self,
+        selection: &DeploySelection,
+    ) -> Result<(sync::FetchedPublication, Vec<ClientOnlyMod>)> {
+        let mut publication = self.publication().await?;
+        let client_only = if selection.include_mods {
+            self.client_only_mods(&publication.manifest.mods)?
+        } else {
+            Vec::new()
+        };
+        publication.manifest.mods.retain(|r2mod| {
+            !client_only
+                .iter()
+                .any(|entry| !entry.deploy && entry.name == r2mod.ident.as_str())
+        });
+        Ok((publication, client_only))
+    }
+
+    fn client_only_mods(&self, mods: &[R2Mod]) -> Result<Vec<ClientOnlyMod>> {
+        let Some(server) = &self.game.dedicated_server else {
+            return Ok(Vec::new());
+        };
+        let thunderstore = self.app.lock_thunderstore();
+        // the catalog only covers the active game
+        thunderstore.game_context(self.game)?;
+
+        let mods: Vec<_> = mods
+            .iter()
+            .filter(|r2mod| r2mod.enabled)
+            .map(|r2mod| (r2mod, client_only::find_listing(&thunderstore, r2mod)))
+            .collect();
+        // A mod missing from a loaded catalog was delisted. Before that, it may
+        // just not be there yet, and would be deployed by mistake.
+        ensure!(
+            mods.iter().all(|(_, listing)| listing.is_some())
+                || thunderstore.packages_fetched(&self.app, self.game),
+            "the mod list is still loading, so Gale can't tell which mods are client-only; try again in a moment"
+        );
+
+        Ok(client_only::review(&mods, server, &self.client_mods))
     }
 
     fn host(&self) -> Result<Box<dyn HostControl>> {

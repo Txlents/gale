@@ -12,6 +12,7 @@
 ### Added
 
 - **Restart now**, for when a deployment is finished but the server hasn't restarted. It needs a hosting provider and doesn't restart the server while someone is playing.
+- Mods tagged **Client-side** on Thunderstore or **Client-only** on Hexium stay off your server, unless they are also tagged for servers. Preview lists them, and **Deploy anyway** sends one to the server from then on. PlantEasily, FarLands, ZenCombat, TrueInstantLootDrop, BlastFurnaceTakesAll, and any mod that a deployed mod depends on still deploy. Players still get every mod. Your first deployment after this update removes the skipped mods that are already on the server.
 - If you close Gale while it changes your server, it can finish in the background and then quit. The window comes back if something needs your attention.
 - **Keep my own mods** in the profile sync window, for profiles that someone else publishes. You can add your own mods next to the published ones, and updates leave yours alone. It's off by default.
 - From upstream Gale 1.23.2 to 1.24.0:

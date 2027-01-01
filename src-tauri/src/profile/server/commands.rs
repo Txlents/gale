@@ -11,7 +11,7 @@ use super::{
     settings_store::{SaveServerSettingsRequest, persist_settings, update_settings_for},
 };
 use crate::{
-    profile::{server_sync::settings::SyncDialogPreferences, sync},
+    profile::{ModKey, server_sync::settings::SyncDialogPreferences, sync},
     state::ManagerExt,
     util::cmd::Result,
 };
@@ -75,6 +75,18 @@ pub fn set_sync_dialog_preferences(
         &app,
         active_profile_id(&app),
         |settings| settings.sync_dialog = preferences,
+    )?)
+}
+
+/// Remembers whether to deploy the client-only mod `name` to the server.
+#[command]
+pub fn set_client_mod_deployment(name: String, deploy: bool, app: AppHandle) -> Result<()> {
+    Ok(update_settings_for(
+        &app,
+        active_profile_id(&app),
+        |settings| {
+            settings.client_mods.insert(ModKey::new(&name), deploy);
+        },
     )?)
 }
 

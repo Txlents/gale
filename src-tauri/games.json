@@ -251,8 +251,15 @@
 				}
 			},
 			"defaultPort": 2456,
-			"clientOnlyCategories": ["Client-side"],
-			"serverCategories": ["Server-side"]
+			"clientOnlyCategories": ["Client-side", "Client-only"],
+			"serverCategories": ["Server-side"],
+			"serverMods": [
+				"ZenDragon-ZenCombat",
+				"Ivvty-FarLands",
+				"Advize-PlantEasily",
+				"Azumatt-TrueInstantLootDrop",
+				"TastyChickenLegs-BlastFurnaceTakesAll"
+			]
 		},
 		"backends": ["Thunderstore", "Hexium"]
 	},

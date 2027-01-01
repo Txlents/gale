@@ -474,6 +474,16 @@ export type ServerDeploymentState = {
 export type ServerSyncPreview = {
 	plan: DeploymentPlan;
 	warnings: string[];
+	clientOnlyMods: ClientOnlyMod[];
+};
+
+/// A published mod tagged as client-only, and whether it goes on the server.
+/// `requiredBy` names the deployed mod that needs it, when that is the only
+/// reason it is deployed.
+export type ClientOnlyMod = {
+	name: string;
+	deploy: boolean;
+	requiredBy: string | null;
 };
 
 export type ServerSyncResult = {

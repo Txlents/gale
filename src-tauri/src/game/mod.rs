@@ -55,6 +55,11 @@ pub struct DedicatedServer<'a> {
 
     #[serde(borrow, default)]
     pub server_categories: Vec<&'a str>,
+
+    /// Mods a server needs even though their categories say client-only. Some
+    /// only matter when the server simulates the world itself.
+    #[serde(borrow, default)]
+    pub server_mods: Vec<&'a str>,
 }
 
 #[derive(Deserialize, Debug)]

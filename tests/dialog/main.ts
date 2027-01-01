@@ -180,6 +180,14 @@ function serverState() {
 }
 
 let deploymentIncomplete = false;
+// `?clientMods=1` publishes these. Choices take effect in the next preview.
+const clientOnlyMods = params.has('clientMods')
+	? [
+			{ name: 'A-Hud', deploy: false, requiredBy: null },
+			{ name: 'A-Camera', deploy: true, requiredBy: null },
+			{ name: 'A-Library', deploy: true, requiredBy: 'A-Content' }
+		]
+	: [];
 const calls: { cmd: string; args: any }[] = [];
 let held = params.has('launchMode') ? 'plugin:store|entries' : '';
 const heldResolvers = new Set<() => void>();
@@ -521,7 +529,18 @@ mockIPC(async (cmd, args) => {
 			restartRequired = false;
 			return { restart: 'restarted', warning: null };
 		case 'preview_server_sync':
-			return { plan: planFor((args as any).request.selection), warnings: [] };
+			return {
+				plan: planFor((args as any).request.selection),
+				warnings: [],
+				clientOnlyMods: (args as any).request.selection.includeMods
+					? structuredClone(clientOnlyMods)
+					: []
+			};
+		case 'set_client_mod_deployment': {
+			const { name, deploy } = args as any;
+			clientOnlyMods.find((mod) => mod.name === name)!.deploy = deploy;
+			return;
+		}
 		case 'set_server_config_policy':
 			// The real command returns nothing; the page reflects the saved
 			// policy itself rather than waiting on a mutated preview.
